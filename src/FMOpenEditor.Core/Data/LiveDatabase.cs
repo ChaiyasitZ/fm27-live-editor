@@ -25,6 +25,8 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
     private readonly Dictionary<nint, int> _objectOffset = [];
     private List<RttiClass>? _rttiClasses;
     private HashSet<nint> _humanRecords = [];
+    private DateOnly? _cachedGameDate;
+    private long _gameDateTick;
 
     public IReadOnlyList<Entity> HumanManagers { get; private set; } = [];
 
@@ -55,11 +57,21 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
     {
         get
         {
+            var now = Environment.TickCount64;
+            if (_cachedGameDate is { } cached && now - _gameDateTick < 1000) return cached;
             if (_def.GameDate is { IsMapped: true } f && _def.GameDateRoot is { } r && _roots.TryGetValue(r, out var root))
             {
-                if (ReadField(root, f, ValueKind.Date) is DateOnly d) return d;
+                if (ReadField(root, f, ValueKind.Date) is DateOnly d)
+                {
+                    _cachedGameDate = d;
+                    _gameDateTick = now;
+                    return d;
+                }
             }
-            return DateOnly.FromDateTime(DateTime.Today);
+            var fallback = DateOnly.FromDateTime(DateTime.Today);
+            _cachedGameDate = fallback;
+            _gameDateTick = now;
+            return fallback;
         }
     }
 
@@ -98,6 +110,7 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
 
     public void Refresh()
     {
+        _cachedGameDate = null;
         _entities.Clear();
         _byId.Clear();
         _byAddress.Clear();
@@ -573,15 +586,13 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
     private nint? FieldAddress(nint recordBase, FieldDef field)
     {
         var addr = recordBase;
-        if (field.Path is { } path)
+        var path = field.ParsedPath;
+        for (var i = 0; i < path.Length; i++)
         {
-            foreach (var hop in path)
-            {
-                addr = _memory.ReadPointer(addr + (nint)GameDefinition.ParseOffset(hop));
-                if (addr == 0) return null;
-            }
+            addr = _memory.ReadPointer(addr + path[i]);
+            if (addr == 0) return null;
         }
-        return addr + (nint)GameDefinition.ParseOffset(field.Offset!);
+        return addr + field.ParsedOffset;
     }
 
     private long ReadRaw(nint recordBase, FieldDef field) =>
@@ -605,7 +616,7 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
     {
         if (field.Type == FieldType.ListFlag)
         {
-            var at = (nint)GameDefinition.ParseOffset(field.ElementOffset!);
+            var at = field.ParsedElementOffset;
             return ListElements(recordBase, field).Any(e => _memory.ReadBytes(e + at, field.ElementBytes).Any(b => b != 0));
         }
         if (FieldAddress(recordBase, field) is not { } addr) return null;
@@ -636,7 +647,7 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         }
 
         if (field.Type == FieldType.Bool && !string.IsNullOrWhiteSpace(field.Mask))
-            return (_memory.ReadByte(addr) & (byte)GameDefinition.ParseOffset(field.Mask)) != 0;
+            return (_memory.ReadByte(addr) & field.ParsedMask) != 0;
 
         if (field.Values is { Count: > 0 } stored)
         {

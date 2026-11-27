@@ -45,7 +45,7 @@ public sealed partial class BrowserViewModel : ObservableObject
     public EntityKind Kind { get; }
     public string Title { get; }
     public IReadOnlyList<ColumnDef> Columns { get; }
-    public ObservableCollection<EntityRow> Rows { get; } = [];
+    public BatchObservableCollection<EntityRow> Rows { get; } = [];
     public ObservableCollection<FilterRowViewModel> Filters { get; } = [];
     public IReadOnlyList<PropertyDef> FilterProperties { get; }
     public IReadOnlyList<PropertyDef> EditableProperties { get; }
@@ -229,11 +229,15 @@ public sealed partial class BrowserViewModel : ObservableObject
         var query = new SearchQuery { Kind = Kind, Source = source, Text = SearchText, Filters = filters, SortKey = _sortKey, SortDescending = _sortDescending };
         var found = SearchEngine.Run(_session, query);
         _truncated = found.Count >= query.Limit;
-        var rows = found.Select(e => new EntityRow(e)).ToList();
-        foreach (var r in rows) r.Refresh(_session, Columns);
+        var rows = new List<EntityRow>(found.Count);
+        foreach (var e in found)
+        {
+            var r = new EntityRow(e);
+            r.Refresh(_session, Columns);
+            rows.Add(r);
+        }
 
-        Rows.Clear();
-        foreach (var r in rows) Rows.Add(r);
+        Rows.ReplaceAll(rows);
         IsEmpty = Rows.Count == 0;
 
         var total = source?.Count ?? _session.GetAll(Kind).Count;
@@ -255,8 +259,7 @@ public sealed partial class BrowserViewModel : ObservableObject
             return;
         }
         var sorted = Sort(Rows, key, _sortDescending);
-        Rows.Clear();
-        foreach (var r in sorted) Rows.Add(r);
+        Rows.ReplaceAll(sorted);
     }
 
     private static List<EntityRow> Sort(IEnumerable<EntityRow> rows, string key, bool descending)

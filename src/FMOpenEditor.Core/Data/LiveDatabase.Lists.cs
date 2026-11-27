@@ -16,7 +16,7 @@ public sealed partial class LiveDatabase
         var end = _memory.ReadPointer(list + 8);
         if (begin == 0 || end <= begin || (end - begin) % entry.Stride != 0 || (end - begin) / entry.Stride > MaxEntries)
             return null;
-        var keyAt = (nint)GameDefinition.ParseOffset(entry.KeyOffset);
+        var keyAt = entry.ParsedKeyOffset;
         for (var e = begin; e < end; e += entry.Stride)
             if ((long)ReadNumber(e + keyAt, entry.KeyType) == entry.Key) return (begin, end, e);
         return null;
@@ -25,7 +25,7 @@ public sealed partial class LiveDatabase
     private object? ReadEntry(nint list, FieldDef field, ListEntryDef entry, ValueKind kind)
     {
         if (FindEntry(list, entry) is not { } found) return null;
-        var raw = (long)ReadNumber(found.Entry + (nint)GameDefinition.ParseOffset(entry.ValueOffset), field.Type);
+        var raw = (long)ReadNumber(found.Entry + entry.ParsedValueOffset, field.Type);
         if (entry.NoValue is { } none && raw == none) return null;
         var shown = Math.Round(raw / field.Scale);
         return kind == ValueKind.Money ? (object)(long)shown : (int)shown;

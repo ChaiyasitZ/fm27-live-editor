@@ -212,13 +212,49 @@ public enum FieldType
 
 public sealed class FieldDef
 {
+    private string? _offset;
+    private nint _parsedOffset;
+    private bool _offsetParsed;
+    private List<string>? _path;
+    private nint[]? _parsedPath;
+    private string? _mask;
+    private byte? _parsedMask;
+    private string? _elementOffset;
+    private nint? _parsedElementOffset;
+
     /// <summary>Offset from the record base (after following <see cref="Path"/>). Null = not mapped yet.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
-    public string? Offset { get; set; }
+    public string? Offset
+    {
+        get => _offset;
+        set { _offset = value; _offsetParsed = false; }
+    }
+
+    [JsonIgnore]
+    public nint ParsedOffset
+    {
+        get
+        {
+            if (!_offsetParsed)
+            {
+                _parsedOffset = string.IsNullOrWhiteSpace(_offset) ? 0 : (nint)GameDefinition.ParseOffset(_offset);
+                _offsetParsed = true;
+            }
+            return _parsedOffset;
+        }
+    }
+
     public FieldType Type { get; set; } = FieldType.I32;
 
     /// <summary>Pointer hops from the record base before applying <see cref="Offset"/>.</summary>
-    public List<string>? Path { get; set; }
+    public List<string>? Path
+    {
+        get => _path;
+        set { _path = value; _parsedPath = null; }
+    }
+
+    [JsonIgnore]
+    public nint[] ParsedPath => _parsedPath ??= _path is { Count: > 0 } ? _path.Select(h => (nint)GameDefinition.ParseOffset(h)).ToArray() : [];
 
     /// <summary>Raw = shown × Scale. FM stores most 1-20 attributes as 1-100, i.e. scale 5.</summary>
     public double Scale { get; set; } = 1;
@@ -236,7 +272,14 @@ public sealed class FieldDef
     /// For a <see cref="FieldType.Bool"/> packed into a flags byte: the bit that holds it (e.g. "0x10").
     /// Reading tests the bit; writing changes only that bit.
     /// </summary>
-    public string? Mask { get; set; }
+    public string? Mask
+    {
+        get => _mask;
+        set { _mask = value; _parsedMask = null; }
+    }
+
+    [JsonIgnore]
+    public byte ParsedMask => _parsedMask ??= string.IsNullOrWhiteSpace(_mask) ? (byte)0 : (byte)GameDefinition.ParseOffset(_mask);
 
     /// <summary>
     /// For a choice whose stored numbers are not 0, 1, 2…: the stored number of each choice, in the order
@@ -300,7 +343,14 @@ public sealed class FieldDef
 
     /// <summary>For <see cref="FieldType.ListFlag"/>, where each element's counter sits; for a <see cref="Clause"/>, where its value sits.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? ElementOffset { get; set; }
+    public string? ElementOffset
+    {
+        get => _elementOffset;
+        set { _elementOffset = value; _parsedElementOffset = null; _clauseEntry = null; }
+    }
+
+    [JsonIgnore]
+    public nint ParsedElementOffset => _parsedElementOffset ??= string.IsNullOrWhiteSpace(_elementOffset) ? 0 : (nint)GameDefinition.ParseOffset(_elementOffset);
 
     /// <summary>For <see cref="FieldType.ListFlag"/>: how many counter bytes to test and clear.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -309,14 +359,34 @@ public sealed class FieldDef
     /// <summary>Set by whoever verified this field in-game.</summary>
     public bool Verified { get; set; }
 
-    [JsonIgnore] public bool IsMapped => !string.IsNullOrWhiteSpace(Offset);
+    [JsonIgnore] public bool IsMapped => !string.IsNullOrWhiteSpace(_offset);
 }
 
 /// <summary>A place in a record: pointer hops, then an offset.</summary>
 public sealed class FieldLocation
 {
-    public List<string>? Path { get; set; }
-    public string Offset { get; set; } = "0x0";
+    private List<string>? _path;
+    private nint[]? _parsedPath;
+    private string _offset = "0x0";
+    private nint? _parsedOffset;
+
+    public List<string>? Path
+    {
+        get => _path;
+        set { _path = value; _parsedPath = null; }
+    }
+
+    [JsonIgnore]
+    public nint[] ParsedPath => _parsedPath ??= _path is { Count: > 0 } ? _path.Select(h => (nint)GameDefinition.ParseOffset(h)).ToArray() : [];
+
+    public string Offset
+    {
+        get => _offset;
+        set { _offset = value; _parsedOffset = null; }
+    }
+
+    [JsonIgnore]
+    public nint ParsedOffset => _parsedOffset ??= (nint)GameDefinition.ParseOffset(_offset);
 }
 
 /// <summary>
@@ -358,11 +428,33 @@ public sealed class MemberListDef
 /// </summary>
 public sealed class ListEntryDef
 {
+    private string _keyOffset = "0x0";
+    private nint? _parsedKeyOffset;
+    private string _valueOffset = "0x0";
+    private nint? _parsedValueOffset;
+
     public int Stride { get; set; } = 8;
-    public string KeyOffset { get; set; } = "0x0";
+
+    public string KeyOffset
+    {
+        get => _keyOffset;
+        set { _keyOffset = value; _parsedKeyOffset = null; }
+    }
+
+    [JsonIgnore]
+    public nint ParsedKeyOffset => _parsedKeyOffset ??= (nint)GameDefinition.ParseOffset(_keyOffset);
+
     public FieldType KeyType { get; set; } = FieldType.U16;
     public long Key { get; set; }
-    public string ValueOffset { get; set; } = "0x0";
+
+    public string ValueOffset
+    {
+        get => _valueOffset;
+        set { _valueOffset = value; _parsedValueOffset = null; }
+    }
+
+    [JsonIgnore]
+    public nint ParsedValueOffset => _parsedValueOffset ??= (nint)GameDefinition.ParseOffset(_valueOffset);
 
     /// <summary>The stored value meaning "none" (FM: 0xFFFFFFFF), read as null.</summary>
     public long? NoValue { get; set; }

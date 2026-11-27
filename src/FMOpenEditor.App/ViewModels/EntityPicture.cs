@@ -59,7 +59,10 @@ public sealed class RowImages : INotifyPropertyChanged
     private readonly Dictionary<string, (EntityKind Kind, int Id)> _targets = [];
     private readonly Dictionary<string, Bitmap?> _loaded = [];
     private readonly HashSet<string> _requested = [];
+    private Action<string>? _ensureTarget;
     private int _generation;
+
+    internal void SetResolver(Action<string> ensureTarget) => _ensureTarget = ensureTarget;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -67,6 +70,7 @@ public sealed class RowImages : INotifyPropertyChanged
     {
         get
         {
+            _ensureTarget?.Invoke(key);
             if (_loaded.TryGetValue(key, out var bitmap)) return bitmap;
             if (!_targets.TryGetValue(key, out var target)) return null;
             var images = ImageService.Instance;

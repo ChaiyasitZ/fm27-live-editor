@@ -11,11 +11,13 @@ public sealed record PendingChange(Entity Entity, string Key, object? Original, 
 public sealed class ChangeSet
 {
     private readonly Dictionary<(Entity, string), PendingChange> _pending = [];
+    private readonly Dictionary<Entity, int> _pendingByEntity = [];
     private readonly Stack<(IReadOnlyList<PendingChange> Changes, IReadOnlyList<MemoryPatch>? Patches)> _history = new();
 
     public IReadOnlyCollection<PendingChange> Pending => _pending.Values;
     public int Count => _pending.Count;
     public bool CanUndo => _history.Count > 0;
+    public IReadOnlyList<PendingChange>? PeekUndo() => _history.TryPeek(out var b) ? b.Changes : null;
 
     public event Action? Changed;
 
@@ -32,14 +34,31 @@ public sealed class ChangeSet
 
     public bool IsPending(Entity entity, string key) => _pending.ContainsKey((entity, key));
 
+    public bool HasPending(Entity entity) => _pendingByEntity.ContainsKey(entity);
+
     /// <summary>Stages a value. Staging the original value back removes the pending change.</summary>
     public void Stage(Entity entity, string key, object? original, object? value)
     {
-        if (_pending.TryGetValue((entity, key), out var existing)) original = existing.Original;
+        var hadExisting = _pending.TryGetValue((entity, key), out var existing);
+        if (hadExisting) original = existing!.Original;
 
-        if (Values.AreEqual(original, value)) _pending.Remove((entity, key));
-        else _pending[(entity, key)] = new PendingChange(entity, key, original, value);
+        if (Values.AreEqual(original, value))
+        {
+            if (_pending.Remove((entity, key))) DecrementEntity(entity);
+        }
+        else
+        {
+            _pending[(entity, key)] = new PendingChange(entity, key, original, value);
+            if (!hadExisting) _pendingByEntity[entity] = _pendingByEntity.GetValueOrDefault(entity) + 1;
+        }
         Changed?.Invoke();
+    }
+
+    private void DecrementEntity(Entity entity)
+    {
+        if (!_pendingByEntity.TryGetValue(entity, out var count)) return;
+        if (count <= 1) _pendingByEntity.Remove(entity);
+        else _pendingByEntity[entity] = count - 1;
     }
 
     /// <summary>Writes every pending change. Changes that fail stay pending and are returned.</summary>
@@ -57,7 +76,7 @@ public sealed class ChangeSet
                 {
                     db.Write(change.Entity, change.Key, change.Value);
                     done.Add(change);
-                    _pending.Remove((change.Entity, change.Key));
+                    if (_pending.Remove((change.Entity, change.Key))) DecrementEntity(change.Entity);
                 }
                 catch (Exception ex)
                 {
@@ -95,6 +114,7 @@ public sealed class ChangeSet
     public void Discard()
     {
         _pending.Clear();
+        _pendingByEntity.Clear();
         Changed?.Invoke();
     }
 }

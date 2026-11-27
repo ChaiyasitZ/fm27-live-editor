@@ -10,6 +10,7 @@ namespace FMOpenEditor.Core.Editing;
 public sealed class EditorSession : IDisposable
 {
     private readonly Dictionary<(EntityKind, int), string> _names = [];
+    private readonly Dictionary<Entity, string> _displayNames = [];
     private readonly Dictionary<Entity, string> _searchNames = [];
 
     public IGameDatabase Database { get; }
@@ -94,16 +95,27 @@ public sealed class EditorSession : IDisposable
                 if (GameDate < dob.AddYears(age)) age--;
                 return age;
             case PropertyCatalog.DisplayName:
+                if (_displayNames.TryGetValue(e, out var cachedDisplay)) return cachedDisplay;
+                string display;
                 if (e.Kind is EntityKind.Player or EntityKind.Staff)
                 {
-                    if (e.Kind == EntityKind.Player && TryRead(e, "CommonName") is string { Length: > 0 } common) return common;
-                    return $"{TryRead(e, "FirstName")} {TryRead(e, "LastName")}".Trim();
+                    if (e.Kind == EntityKind.Player && TryRead(e, "CommonName") is string { Length: > 0 } common) display = common;
+                    else display = $"{TryRead(e, "FirstName")} {TryRead(e, "LastName")}".Trim();
                 }
-                if (Database.Supports(e.Kind, "Name")) return TryRead(e, "Name") as string ?? "";
-                // No name of its own (a team): borrow its club's.
-                return PropertyCatalog.Find(e.Kind, "Club") is { RefKind: { } owner } && TryRead(e, "Club") is int clubId
-                    ? NameOf(owner, clubId)
-                    : "";
+                else if (Database.Supports(e.Kind, "Name"))
+                {
+                    display = TryRead(e, "Name") as string ?? "";
+                }
+                else
+                {
+                    // No name of its own (a team): borrow its club's.
+                    display = PropertyCatalog.Find(e.Kind, "Club") is { RefKind: { } owner } && TryRead(e, "Club") is int clubId
+                        ? NameOf(owner, clubId)
+                        : "";
+                }
+                _displayNames[e] = display;
+                if (display.Length > 0) _names[(e.Kind, e.Id)] = display;
+                return display;
             default:
                 return null;
         }
@@ -159,7 +171,7 @@ public sealed class EditorSession : IDisposable
             throw new NotSupportedException($"{def.Label} isn't supported for this game version yet.");
 
         var coerced = Values.Coerce(def, value);
-        if (key is "Name" or "FirstName" or "LastName" or "CommonName") { _names.Remove((entity.Kind, entity.Id)); _searchNames.Remove(entity); }
+        if (key is "Name" or "FirstName" or "LastName" or "CommonName" or "Club") InvalidateName(entity);
 
         if (AutoSave)
         {
@@ -175,35 +187,61 @@ public sealed class EditorSession : IDisposable
         Watcher.OnEdited(entity, key, coerced);
     }
 
+    private void InvalidateName(Entity entity)
+    {
+        _names.Remove((entity.Kind, entity.Id));
+        _displayNames.Remove(entity);
+        _searchNames.Remove(entity);
+        if (entity.Kind == EntityKind.Club)
+        {
+            foreach (var t in GetAll(EntityKind.Team))
+            {
+                _names.Remove((EntityKind.Team, t.Id));
+                _displayNames.Remove(t);
+                _searchNames.Remove(t);
+            }
+        }
+    }
+
+    private void InvalidateNames(IEnumerable<PendingChange> changes)
+    {
+        foreach (var c in changes)
+        {
+            if (c.Key is "Name" or "FirstName" or "LastName" or "CommonName" or "Club")
+                InvalidateName(c.Entity);
+        }
+    }
+
     public IReadOnlyList<(PendingChange Change, Exception Error)> Save()
     {
+        var pending = Changes.Pending.ToList();
         var failed = Changes.Commit(Database);
-        _names.Clear();
-        _searchNames.Clear();
+        InvalidateNames(pending);
         return failed;
     }
 
     public int UndoLastSave()
     {
+        var batch = Changes.PeekUndo();
         var n = Changes.UndoLastCommit(Database);
-        _names.Clear();
+        if (batch is not null) InvalidateNames(batch);
         _ability.Reset();
-        _searchNames.Clear();
         return n;
     }
 
     public void Discard()
     {
+        var pending = Changes.Pending.ToList();
         Changes.Discard();
-        _names.Clear();
+        InvalidateNames(pending);
         _ability.Reset();
-        _searchNames.Clear();
     }
 
     public void Refresh()
     {
         Database.Refresh();
         _names.Clear();
+        _displayNames.Clear();
         _ability.Reset();
         _searchNames.Clear();
         ValuesChanged?.Invoke();
