@@ -11,6 +11,7 @@ public partial class App : Application
 {
     public override void Initialize()
     {
+        Program.UseEnglishCulture();
         AvaloniaXamlLoader.Load(this);
         // Apply the saved theme before any window exists, so there is no flash of the wrong one.
         var settings = AppServices.Settings;
