@@ -36,6 +36,7 @@ public sealed partial class BrowserViewModel : ObservableObject
     private string? _sortKey;
     private bool _sortDescending;
     private bool _truncated;
+    private CancellationTokenSource? _searchCts;
 
     /// <summary>The column the rows are ordered by, and which way; the view marks its header.</summary>
     public string? SortKey => _sortKey;
@@ -209,26 +210,65 @@ public sealed partial class BrowserViewModel : ObservableObject
         if (ReferenceAt(row, key) is { } target) _navigate(target);
     }
 
-    partial void OnSearchTextChanged(string? value) => Search();
-
-    [RelayCommand]
-    private void Search()
+    partial void OnSearchTextChanged(string? value)
     {
-        List<Filter> filters;
+        if (_session.Database.IsLive) SearchAsync();
+        else Search();
+    }
+
+    private bool TryBuildFilters(out List<Filter> filters)
+    {
         try
         {
             filters = Filters.Select(f => f.ToFilter()).OfType<Filter>().ToList();
+            return true;
         }
         catch (FormatException ex)
         {
             _status(ex.Message);
+            filters = [];
+            return false;
+        }
+    }
+
+    private async void SearchAsync()
+    {
+        _searchCts?.Cancel();
+        var cts = _searchCts = new CancellationTokenSource();
+        var ct = cts.Token;
+
+        if (!TryBuildFilters(out var filters)) return;
+
+        var source = _source?.Invoke();
+        var query = new SearchQuery { Kind = Kind, Source = source, Text = SearchText, Filters = filters, SortKey = _sortKey, SortDescending = _sortDescending };
+        List<Entity> found;
+        try
+        {
+            found = await Task.Run(() => SearchEngine.Run(_session, query, ct), ct);
+        }
+        catch (OperationCanceledException)
+        {
             return;
         }
+        if (ct.IsCancellationRequested) return;
+        ApplyResults(found, source, query.Limit);
+    }
+
+    [RelayCommand]
+    private void Search()
+    {
+        _searchCts?.Cancel();
+        if (!TryBuildFilters(out var filters)) return;
 
         var source = _source?.Invoke();
         var query = new SearchQuery { Kind = Kind, Source = source, Text = SearchText, Filters = filters, SortKey = _sortKey, SortDescending = _sortDescending };
         var found = SearchEngine.Run(_session, query);
-        _truncated = found.Count >= query.Limit;
+        ApplyResults(found, source, query.Limit);
+    }
+
+    private void ApplyResults(List<Entity> found, IReadOnlyList<Entity>? source, int limit)
+    {
+        _truncated = found.Count >= limit;
         var rows = new List<EntityRow>(found.Count);
         foreach (var e in found)
         {
@@ -242,7 +282,7 @@ public sealed partial class BrowserViewModel : ObservableObject
 
         var total = source?.Count ?? _session.GetAll(Kind).Count;
         var plural = PropertyCatalog.Plural(Kind).ToLowerInvariant();
-        Summary = found.Count >= query.Limit
+        Summary = found.Count >= limit
             ? $"Showing first {found.Count:N0} of {total:N0} — narrow your search"
             : found.Count == total ? $"{total:N0} {plural}" : $"{found.Count:N0} of {total:N0} {plural}";
     }
@@ -432,6 +472,7 @@ public sealed partial class BrowserViewModel : ObservableObject
 
     public void Detach()
     {
+        _searchCts?.Cancel();
         _session.ValuesChanged -= QueueRefresh;
         ImageService.Instance.Changed -= OnPicturesChanged;
     }

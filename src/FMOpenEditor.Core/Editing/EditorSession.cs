@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FMOpenEditor.Core.Data;
 using FMOpenEditor.Core.Model;
 
@@ -9,9 +10,11 @@ namespace FMOpenEditor.Core.Editing;
 /// </summary>
 public sealed class EditorSession : IDisposable
 {
-    private readonly Dictionary<(EntityKind, int), string> _names = [];
-    private readonly Dictionary<Entity, string> _displayNames = [];
-    private readonly Dictionary<Entity, string> _searchNames = [];
+    private readonly ConcurrentDictionary<(EntityKind, int), string> _names = new();
+    private readonly ConcurrentDictionary<Entity, string> _displayNames = new();
+    private readonly ConcurrentDictionary<Entity, string> _searchNames = new();
+    private readonly ConcurrentDictionary<(Entity, string), object?> _sortValues = new();
+    private CancellationTokenSource? _warmUpCts;
 
     public IGameDatabase Database { get; }
     public ChangeSet Changes { get; } = new();
@@ -140,6 +143,64 @@ public sealed class EditorSession : IDisposable
         return _searchNames[entity] = Search.SearchEngine.Normalize(TryRead(entity, PropertyCatalog.DisplayName) as string);
     }
 
+    /// <summary>
+    /// Cached sort key value for an entity (references resolve to their target display name),
+    /// avoiding repeated process memory reads when sorting search results on every keystroke.
+    /// </summary>
+    public object? SortValueOf(Entity entity, string key)
+    {
+        if (_sortValues.TryGetValue((entity, key), out var cached)) return cached;
+        var def = PropertyCatalog.Get(entity.Kind, key);
+        var v = TryRead(entity, key);
+        var sortVal = def.Kind == ValueKind.Reference && v is int id && def.RefKind is { } k ? NameOf(k, id) : v;
+        _sortValues[(entity, key)] = sortVal;
+        return sortVal;
+    }
+
+    /// <summary>
+    /// Warms up name and default sort-value caches in the background across worker threads so
+    /// searching and sorting large live databases feels instantaneous.
+    /// </summary>
+    public Task WarmUpAsync()
+    {
+        _warmUpCts?.Cancel();
+        var cts = _warmUpCts = new CancellationTokenSource();
+        var token = cts.Token;
+        return Task.Run(() =>
+        {
+            try
+            {
+                (EntityKind Kind, string? DefaultSort)[] targets =
+                [
+                    (EntityKind.Nation, "Reputation"),
+                    (EntityKind.Club, "Finance.Balance"),
+                    (EntityKind.Player, "CurrentAbility"),
+                    (EntityKind.Staff, "CurrentAbility"),
+                ];
+                var options = new ParallelOptions
+                {
+                    CancellationToken = token,
+                    MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2),
+                };
+                foreach (var (kind, sortKey) in targets)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var list = GetAll(kind);
+                    if (list.Count == 0) continue;
+                    var hasSort = sortKey is not null && IsSupported(kind, sortKey);
+                    Parallel.For(0, list.Count, options, i =>
+                    {
+                        var e = list[i];
+                        _ = SearchNameOf(e);
+                        if (hasSort) _ = SortValueOf(e, sortKey!);
+                    });
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception) { }
+        }, token);
+    }
+
     public string Format(Entity entity, string key)
     {
         var def = PropertyCatalog.Get(entity.Kind, key);
@@ -171,7 +232,7 @@ public sealed class EditorSession : IDisposable
             throw new NotSupportedException($"{def.Label} isn't supported for this game version yet.");
 
         var coerced = Values.Coerce(def, value);
-        if (key is "Name" or "FirstName" or "LastName" or "CommonName" or "Club") InvalidateName(entity);
+        InvalidateField(entity, key);
 
         if (AutoSave)
         {
@@ -189,34 +250,43 @@ public sealed class EditorSession : IDisposable
 
     private void InvalidateName(Entity entity)
     {
-        _names.Remove((entity.Kind, entity.Id));
-        _displayNames.Remove(entity);
-        _searchNames.Remove(entity);
-        if (entity.Kind == EntityKind.Club)
+        _names.TryRemove((entity.Kind, entity.Id), out _);
+        _displayNames.TryRemove(entity, out _);
+        _searchNames.TryRemove(entity, out _);
+        _sortValues.TryRemove((entity, PropertyCatalog.DisplayName), out _);
+        if (entity.Kind is EntityKind.Club or EntityKind.Nation or EntityKind.Competition)
         {
-            foreach (var t in GetAll(EntityKind.Team))
+            // Reference columns sort by target name, and teams borrow their club's name.
+            _sortValues.Clear();
+            if (entity.Kind == EntityKind.Club)
             {
-                _names.Remove((EntityKind.Team, t.Id));
-                _displayNames.Remove(t);
-                _searchNames.Remove(t);
+                foreach (var t in GetAll(EntityKind.Team))
+                {
+                    _names.TryRemove((EntityKind.Team, t.Id), out _);
+                    _displayNames.TryRemove(t, out _);
+                    _searchNames.TryRemove(t, out _);
+                }
             }
         }
     }
 
-    private void InvalidateNames(IEnumerable<PendingChange> changes)
+    private void InvalidateField(Entity entity, string key)
     {
-        foreach (var c in changes)
-        {
-            if (c.Key is "Name" or "FirstName" or "LastName" or "CommonName" or "Club")
-                InvalidateName(c.Entity);
-        }
+        _sortValues.TryRemove((entity, key), out _);
+        if (key == "DateOfBirth") _sortValues.TryRemove((entity, "Age"), out _);
+        if (key is "Name" or "FirstName" or "LastName" or "CommonName" or "Club") InvalidateName(entity);
+    }
+
+    private void InvalidateFields(IEnumerable<PendingChange> changes)
+    {
+        foreach (var c in changes) InvalidateField(c.Entity, c.Key);
     }
 
     public IReadOnlyList<(PendingChange Change, Exception Error)> Save()
     {
         var pending = Changes.Pending.ToList();
         var failed = Changes.Commit(Database);
-        InvalidateNames(pending);
+        InvalidateFields(pending);
         return failed;
     }
 
@@ -224,7 +294,7 @@ public sealed class EditorSession : IDisposable
     {
         var batch = Changes.PeekUndo();
         var n = Changes.UndoLastCommit(Database);
-        if (batch is not null) InvalidateNames(batch);
+        if (batch is not null) InvalidateFields(batch);
         _ability.Reset();
         return n;
     }
@@ -233,21 +303,32 @@ public sealed class EditorSession : IDisposable
     {
         var pending = Changes.Pending.ToList();
         Changes.Discard();
-        InvalidateNames(pending);
+        InvalidateFields(pending);
         _ability.Reset();
     }
 
     public void Refresh()
     {
+        _warmUpCts?.Cancel();
         Database.Refresh();
         _names.Clear();
         _displayNames.Clear();
         _ability.Reset();
         _searchNames.Clear();
+        _sortValues.Clear();
+        ValuesChanged?.Invoke();
+        if (Database.IsLive) _ = WarmUpAsync();
+    }
+
+    internal void RaiseValuesChanged()
+    {
+        _sortValues.Clear();
         ValuesChanged?.Invoke();
     }
 
-    internal void RaiseValuesChanged() => ValuesChanged?.Invoke();
-
-    public void Dispose() => Database.Dispose();
+    public void Dispose()
+    {
+        _warmUpCts?.Cancel();
+        Database.Dispose();
+    }
 }

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FMOpenEditor.Core.Data;
 using FMOpenEditor.Core.Model;
 
@@ -10,11 +11,11 @@ public sealed record PendingChange(Entity Entity, string Key, object? Original, 
 /// </summary>
 public sealed class ChangeSet
 {
-    private readonly Dictionary<(Entity, string), PendingChange> _pending = [];
-    private readonly Dictionary<Entity, int> _pendingByEntity = [];
+    private readonly ConcurrentDictionary<(Entity, string), PendingChange> _pending = new();
+    private readonly ConcurrentDictionary<Entity, int> _pendingByEntity = new();
     private readonly Stack<(IReadOnlyList<PendingChange> Changes, IReadOnlyList<MemoryPatch>? Patches)> _history = new();
 
-    public IReadOnlyCollection<PendingChange> Pending => _pending.Values;
+    public IReadOnlyCollection<PendingChange> Pending => (IReadOnlyCollection<PendingChange>)_pending.Values;
     public int Count => _pending.Count;
     public bool CanUndo => _history.Count > 0;
     public IReadOnlyList<PendingChange>? PeekUndo() => _history.TryPeek(out var b) ? b.Changes : null;
@@ -44,21 +45,29 @@ public sealed class ChangeSet
 
         if (Values.AreEqual(original, value))
         {
-            if (_pending.Remove((entity, key))) DecrementEntity(entity);
+            if (_pending.TryRemove((entity, key), out _)) DecrementEntity(entity);
         }
         else
         {
             _pending[(entity, key)] = new PendingChange(entity, key, original, value);
-            if (!hadExisting) _pendingByEntity[entity] = _pendingByEntity.GetValueOrDefault(entity) + 1;
+            if (!hadExisting) _pendingByEntity.AddOrUpdate(entity, 1, (_, c) => c + 1);
         }
         Changed?.Invoke();
     }
 
     private void DecrementEntity(Entity entity)
     {
-        if (!_pendingByEntity.TryGetValue(entity, out var count)) return;
-        if (count <= 1) _pendingByEntity.Remove(entity);
-        else _pendingByEntity[entity] = count - 1;
+        while (_pendingByEntity.TryGetValue(entity, out var count))
+        {
+            if (count <= 1)
+            {
+                if (_pendingByEntity.TryRemove(new KeyValuePair<Entity, int>(entity, count))) return;
+            }
+            else if (_pendingByEntity.TryUpdate(entity, count - 1, count))
+            {
+                return;
+            }
+        }
     }
 
     /// <summary>Writes every pending change. Changes that fail stay pending and are returned.</summary>
@@ -76,7 +85,7 @@ public sealed class ChangeSet
                 {
                     db.Write(change.Entity, change.Key, change.Value);
                     done.Add(change);
-                    if (_pending.Remove((change.Entity, change.Key))) DecrementEntity(change.Entity);
+                    if (_pending.TryRemove((change.Entity, change.Key), out _)) DecrementEntity(change.Entity);
                 }
                 catch (Exception ex)
                 {

@@ -297,6 +297,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         var session = new EditorSession(db) { AutoSave = AutoSave };
         session.Changes.Changed += UpdatePending;
         Session = session;
+        if (db.IsLive) _ = session.WarmUpAsync();
         _relations = new RelationIndex(session);
         Settings.UseCurrencies(ReadCurrencies(session), db.GameCurrencyId);
         ClearHistory();

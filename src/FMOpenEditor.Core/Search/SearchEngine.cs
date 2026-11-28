@@ -40,7 +40,9 @@ public sealed class SearchQuery
 
 public static class SearchEngine
 {
-    public static List<Entity> Run(EditorSession session, SearchQuery query)
+    private const int ParallelThreshold = 2000;
+
+    public static List<Entity> Run(EditorSession session, SearchQuery query, CancellationToken ct = default)
     {
         var text = Normalize(query.Text);
         var filters = query.Filters
@@ -50,9 +52,17 @@ public static class SearchEngine
             .ToList();
 
         var sortKey = query.SortKey is { } k && session.IsSupported(query.Kind, k) ? k : null;
-        var results = new List<Entity>();
-        foreach (var e in query.Source ?? session.GetAll(query.Kind))
+        var sourceList = query.Source as IReadOnlyList<Entity> ?? query.Source?.ToList() ?? session.GetAll(query.Kind);
+
+        if (sourceList.Count > ParallelThreshold)
         {
+            return RunParallel(session, query, sourceList, text, filters, sortKey, ct);
+        }
+
+        var results = new List<Entity>();
+        foreach (var e in sourceList)
+        {
+            ct.ThrowIfCancellationRequested();
             if (text.Length > 0 && !session.SearchNameOf(e).Contains(text, StringComparison.Ordinal)) continue;
             if (!filters.All(f => Matches(session.TryRead(e, f.Filter.Property), f.Filter.Op, f.A, f.B))) continue;
             results.Add(e);
@@ -66,13 +76,57 @@ public static class SearchEngine
         return keyed.Take(query.Limit).Select(t => t.Entity).ToList();
     }
 
-    /// <summary>The value a column sorts by: references sort by the name they show, not their id.</summary>
-    public static object? SortValue(EditorSession session, Entity e, string key)
+    private static List<Entity> RunParallel(
+        EditorSession session,
+        SearchQuery query,
+        IReadOnlyList<Entity> sourceList,
+        string text,
+        List<(Filter Filter, PropertyDef Def, object? A, object? B)> filters,
+        string? sortKey,
+        CancellationToken ct)
     {
-        var def = PropertyCatalog.Get(e.Kind, key);
-        var v = session.TryRead(e, key);
-        return def.Kind == ValueKind.Reference && v is int id && def.RefKind is { } k ? session.NameOf(k, id) : v;
+        var count = sourceList.Count;
+        var matched = new bool[count];
+        var sortKeys = sortKey is not null ? new object?[count] : null;
+
+        Parallel.For(0, count, new ParallelOptions { CancellationToken = ct }, i =>
+        {
+            var e = sourceList[i];
+            if (text.Length > 0 && !session.SearchNameOf(e).Contains(text, StringComparison.Ordinal)) return;
+            for (var f = 0; f < filters.Count; f++)
+            {
+                var filter = filters[f];
+                if (!Matches(session.TryRead(e, filter.Filter.Property), filter.Filter.Op, filter.A, filter.B)) return;
+            }
+            matched[i] = true;
+            if (sortKeys is not null) sortKeys[i] = SortValue(session, e, sortKey!);
+        });
+
+        if (sortKey is null)
+        {
+            var results = new List<Entity>(Math.Min(count, query.Limit));
+            for (var i = 0; i < count; i++)
+            {
+                if (!matched[i]) continue;
+                results.Add(sourceList[i]);
+                if (results.Count >= query.Limit) break;
+            }
+            return results;
+        }
+
+        var keyed = new List<(Entity Entity, object? Key)>();
+        for (var i = 0; i < count; i++)
+        {
+            if (matched[i]) keyed.Add((sourceList[i], sortKeys![i]));
+        }
+        var sign = query.SortDescending ? -1 : 1;
+        keyed.Sort((a, b) => Values.Compare(a.Key, b.Key) * sign);
+        return keyed.Take(query.Limit).Select(t => t.Entity).ToList();
     }
+
+    /// <summary>The value a column sorts by: references sort by the name they show, not their id.</summary>
+    public static object? SortValue(EditorSession session, Entity e, string key) =>
+        session.SortValueOf(e, key);
 
     public static bool Matches(PropertyDef def, object? value, Filter filter) =>
         Matches(value, filter.Op, CoerceOrNull(def, filter.Value), CoerceOrNull(def, filter.Value2));
