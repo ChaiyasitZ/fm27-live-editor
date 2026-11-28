@@ -171,9 +171,19 @@ public sealed partial class TransferViewModel : ObservableObject
     private List<(Entity, string, int)> LoadClubs()
     {
         var reputation = _session.IsSupported(EntityKind.Club, "Reputation");
-        return _session.GetAll(EntityKind.Club)
+        var all = _session.GetAll(EntityKind.Club);
+        if (all.Count > 1000)
+        {
+            Parallel.For(0, all.Count, i =>
+            {
+                var c = all[i];
+                _ = _session.NameOf(EntityKind.Club, c.Id);
+                if (reputation) _ = _session.SortValueOf(c, "Reputation");
+            });
+        }
+        return all
             .Select(c => (c, _session.NameOf(EntityKind.Club, c.Id),
-                          reputation && _session.TryRead(c, "Reputation") is { } r ? (int)Values.ToDouble(r) : 0))
+                          reputation && _session.SortValueOf(c, "Reputation") is { } r ? (int)Values.ToDouble(r) : 0))
             .Where(c => c.Item2.Length > 0 && !c.Item2.StartsWith('#'))
             .ToList();
     }

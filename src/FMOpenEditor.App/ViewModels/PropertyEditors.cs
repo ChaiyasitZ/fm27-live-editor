@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
 using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Model;
@@ -175,15 +177,52 @@ public sealed record RefOption(int? Id, string Name)
 
 public sealed partial class ReferenceEditorViewModel : PropertyEditorViewModel
 {
+    private sealed record CachedOptions(int Version, IReadOnlyList<RefOption> Options, Dictionary<int, RefOption> ById);
+
+    private static readonly ConditionalWeakTable<EditorSession, ConcurrentDictionary<EntityKind, CachedOptions>> Cache = new();
+
     private readonly Action<Entity>? _open;
+    private readonly Dictionary<int, RefOption> _byId;
 
     public ReferenceEditorViewModel(EditorSession s, Entity e, PropertyDef d, Action<Entity>? open = null) : base(s, e, d)
     {
         _open = open;
         var kind = d.RefKind!.Value;
-        Options = [new RefOption(null, "— none —"),
-                   .. s.GetAll(kind).Select(x => new RefOption(x.Id, s.NameOf(kind, x.Id))).OrderBy(o => o.Name)];
+        var cached = GetOrBuildOptions(s, kind);
+        Options = cached.Options;
+        _byId = cached.ById;
         Load();
+    }
+
+    private static CachedOptions GetOrBuildOptions(EditorSession s, EntityKind kind)
+    {
+        var sessionCache = Cache.GetOrCreateValue(s);
+        var version = s.NameVersionOf(kind);
+        if (sessionCache.TryGetValue(kind, out var existing) && existing.Version == version)
+            return existing;
+
+        var all = s.GetAll(kind);
+        if (all.Count > 1000)
+        {
+            Parallel.For(0, all.Count, i => _ = s.NameOf(kind, all[i].Id));
+        }
+
+        var sorted = all
+            .Select(x => new RefOption(x.Id, s.NameOf(kind, x.Id)))
+            .OrderBy(o => o.Name)
+            .ToList();
+
+        var options = new List<RefOption>(sorted.Count + 1) { new(null, "— none —") };
+        var byId = new Dictionary<int, RefOption>(sorted.Count);
+        foreach (var opt in sorted)
+        {
+            options.Add(opt);
+            if (opt.Id is { } id) byId.TryAdd(id, opt);
+        }
+
+        var built = new CachedOptions(version, options, byId);
+        sessionCache[kind] = built;
+        return built;
     }
 
     public IReadOnlyList<RefOption> Options { get; }
@@ -196,7 +235,8 @@ public sealed partial class ReferenceEditorViewModel : PropertyEditorViewModel
     public bool ShowOpen => _open is not null;
     public string OpenTip => Selected?.Id is null ? "" : $"Open {Selected.Name}";
 
-    protected override void LoadValue(object? v) => Selected = Options.FirstOrDefault(o => o.Id == v as int?) ?? Options[0];
+    protected override void LoadValue(object? v) =>
+        Selected = v is int id && _byId.TryGetValue(id, out var opt) ? opt : Options[0];
     partial void OnSelectedChanged(RefOption? value)
     {
         if (value is not null) Commit(value.Id);

@@ -4,11 +4,20 @@ using FMOpenEditor.Core.Model;
 
 namespace FMOpenEditor.App.ViewModels;
 
-public sealed class PropertyGroupViewModel(string name, IReadOnlyList<PropertyEditorViewModel> editors) : EditorTabViewModel(name)
+public sealed class PropertyGroupViewModel : EditorTabViewModel
 {
-    public IReadOnlyList<PropertyEditorViewModel> Editors { get; } = editors;
+    private readonly Func<IReadOnlyList<PropertyEditorViewModel>> _build;
+    private IReadOnlyList<PropertyEditorViewModel>? _editors;
 
-    public bool IsAttributeGrid => Editors.Count > 0 && Editors.All(e => e.Def.IsAttribute);
+    public PropertyGroupViewModel(string name, bool isAttributeGrid, Func<IReadOnlyList<PropertyEditorViewModel>> build) : base(name)
+    {
+        IsAttributeGrid = isAttributeGrid;
+        _build = build;
+    }
+
+    public IReadOnlyList<PropertyEditorViewModel> Editors => _editors ??= _build();
+    public bool IsLoaded => _editors is not null;
+    public bool IsAttributeGrid { get; }
 }
 
 /// <summary>The detail panel: every supported property of one entity, grouped into tabs by category.</summary>
@@ -65,7 +74,13 @@ public sealed partial class EntityEditorViewModel : ObservableObject
             // A bonus the contract lacks can't be added in a live game (no room in its list), so it is not shown.
             .Where(p => p.Category != "Bonuses" || session.TryRead(entity, p.Key) is not null)
             .GroupBy(p => p.Category)
-            .Select(g => new PropertyGroupViewModel(g.Key, g.Select(p => PropertyEditorViewModel.Create(session, entity, p, open)).ToList()))
+            .Select(g =>
+            {
+                var defs = g.ToList();
+                var isAttrGrid = defs.Count > 0 && defs.All(d => d.IsAttribute);
+                return new PropertyGroupViewModel(g.Key, isAttrGrid,
+                    () => defs.Select(p => PropertyEditorViewModel.Create(session, entity, p, open)).ToList());
+            })
             .ToList();
         var related = relations is null || open is null
             ? []
@@ -128,7 +143,8 @@ public sealed partial class EntityEditorViewModel : ObservableObject
     public void Reload()
     {
         foreach (var g in Groups)
-            foreach (var e in g.Editors) e.Load();
+            if (g.IsLoaded)
+                foreach (var e in g.Editors) e.Load();
         RefreshHeader();
     }
 

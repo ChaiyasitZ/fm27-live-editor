@@ -14,7 +14,12 @@ public sealed class EditorSession : IDisposable
     private readonly ConcurrentDictionary<Entity, string> _displayNames = new();
     private readonly ConcurrentDictionary<Entity, string> _searchNames = new();
     private readonly ConcurrentDictionary<(Entity, string), object?> _sortValues = new();
+    private readonly ConcurrentDictionary<EntityKind, int> _nameVersions = new();
+    private int _refreshGeneration;
     private CancellationTokenSource? _warmUpCts;
+
+    /// <summary>Version token for cached names of <paramref name="kind"/>; increments when any name of that kind changes.</summary>
+    public int NameVersionOf(EntityKind kind) => (_refreshGeneration << 16) ^ _nameVersions.GetValueOrDefault(kind);
 
     public IGameDatabase Database { get; }
     public ChangeSet Changes { get; } = new();
@@ -173,9 +178,12 @@ public sealed class EditorSession : IDisposable
                 (EntityKind Kind, string? DefaultSort)[] targets =
                 [
                     (EntityKind.Nation, "Reputation"),
+                    (EntityKind.Competition, "Reputation"),
                     (EntityKind.Club, "Finance.Balance"),
                     (EntityKind.Player, "CurrentAbility"),
                     (EntityKind.Staff, "CurrentAbility"),
+                    (EntityKind.City, null),
+                    (EntityKind.Language, null),
                 ];
                 var options = new ParallelOptions
                 {
@@ -254,12 +262,14 @@ public sealed class EditorSession : IDisposable
         _displayNames.TryRemove(entity, out _);
         _searchNames.TryRemove(entity, out _);
         _sortValues.TryRemove((entity, PropertyCatalog.DisplayName), out _);
+        _nameVersions.AddOrUpdate(entity.Kind, 1, (_, v) => v + 1);
         if (entity.Kind is EntityKind.Club or EntityKind.Nation or EntityKind.Competition)
         {
             // Reference columns sort by target name, and teams borrow their club's name.
             _sortValues.Clear();
             if (entity.Kind == EntityKind.Club)
             {
+                _nameVersions.AddOrUpdate(EntityKind.Team, 1, (_, v) => v + 1);
                 foreach (var t in GetAll(EntityKind.Team))
                 {
                     _names.TryRemove((EntityKind.Team, t.Id), out _);
@@ -311,11 +321,13 @@ public sealed class EditorSession : IDisposable
     {
         _warmUpCts?.Cancel();
         Database.Refresh();
+        _refreshGeneration++;
         _names.Clear();
         _displayNames.Clear();
         _ability.Reset();
         _searchNames.Clear();
         _sortValues.Clear();
+        _nameVersions.Clear();
         ValuesChanged?.Invoke();
         if (Database.IsLive) _ = WarmUpAsync();
     }
