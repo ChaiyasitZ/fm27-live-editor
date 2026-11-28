@@ -981,6 +981,26 @@
         "maxLength": 64,
         "verified": false
       },
+      "TeamCohesion": {
+        "offset": "0x18",
+        "type": "teamCohesion",
+        "path": [
+          "0x78"
+        ],
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
+      },
+      "TacticalFamiliarity": {
+        "offset": "0x0",
+        "type": "tacticalFamiliarity",
+        "path": [
+          "-0x188"
+        ],
+        "scale": 100,
+        "maxLength": 64,
+        "verified": true
+      },
       "IsInjured": {
         "offset": "0x0",
         "type": "listFlag",
@@ -2314,11 +2334,26 @@
         ]
       },
       "TeamCohesion": {
-        "offset": null,
-        "type": "u8",
+        "offset": "0x38",
+        "type": "teamCohesion",
+        "path": [
+          "0x18",
+          "0x0"
+        ],
         "scale": 1,
         "maxLength": 64,
-        "verified": false
+        "verified": true
+      },
+      "TacticalFamiliarity": {
+        "offset": "0x38",
+        "type": "tacticalFamiliarity",
+        "path": [
+          "0x18",
+          "0x0"
+        ],
+        "scale": 100,
+        "maxLength": 64,
+        "verified": true
       },
       "Finance.Balance": {
         "offset": "0xC",

@@ -263,6 +263,8 @@ public static class PropertyCatalog
             Description = "Below zero means fresh and well rested; the higher above zero, the more jaded.",
         },
         Int("Morale", "Morale", "Status", 1, 20),
+        Int("TeamCohesion", "Team cohesion", "Status", 0, 100),
+        Int("TacticalFamiliarity", "Tactical familiarity", "Status", 0, 100),
         Bool("IsInjured", "Injured", "Status"),
         Bool("IsBanned", "Banned", "Status"),
         Bool("IsRetiredFromInternational", "Retired from international football", "Status"),
@@ -336,6 +338,7 @@ public static class PropertyCatalog
         Ref("League", "League", "Profile", EntityKind.Competition),
         Int("Reputation", "Reputation", "Profile", 0, 10000),
         Int("TeamCohesion", "Team cohesion", "Profile", 0, 100),
+        Int("TacticalFamiliarity", "Tactical familiarity", "Profile", 0, 100),
 
         Money("Finance.Balance", "Balance", "Finances"),
         Money("Finance.TransferBudget", "Transfer budget", "Finances"),

@@ -16,7 +16,7 @@ public interface ICustomAction
 public static class CustomActions
 {
     private static readonly Dictionary<string, ICustomAction> Registry =
-        new ICustomAction[] { new ImproveTeamCohesion(), new ReleaseOnFree() }
+        new ICustomAction[] { new ImproveTeamCohesion(), new MaximiseTacticalFamiliarity(), new ReleaseOnFree() }
             .ToDictionary(a => a.Name, StringComparer.OrdinalIgnoreCase);
 
     public static IEnumerable<ICustomAction> All => Registry.Values;
@@ -26,7 +26,7 @@ public static class CustomActions
     private static bool TrySet(EditorSession s, Entity e, string key, object? value) =>
         s.CanEdit(e.Kind, key) && PresetEngine.ApplyOp(s, e, key, PresetOp.Set, value);
 
-    /// <summary>Sets the player's club's team cohesion to the maximum.</summary>
+    /// <summary>Sets the player's and their club's team cohesion to the maximum.</summary>
     private sealed class ImproveTeamCohesion : ICustomAction
     {
         public string Name => "ImproveTeamCohesion";
@@ -34,9 +34,29 @@ public static class CustomActions
 
         public int Apply(EditorSession s, Entity e, string? parameter)
         {
+            var n = 0;
+            if (e.Kind == EntityKind.Player && TrySet(s, e, "TeamCohesion", 100)) n++;
             var club = e.Kind == EntityKind.Club ? e
                 : s.TryRead(e, "Contract.Club") is int id ? s.Database.Find(EntityKind.Club, id) : null;
-            return club is not null && TrySet(s, club, "TeamCohesion", 100) ? 1 : 0;
+            if (club is not null && TrySet(s, club, "TeamCohesion", 100)) n++;
+            return n;
+        }
+    }
+
+    /// <summary>Sets the player's and their club's tactical familiarity to the maximum.</summary>
+    private sealed class MaximiseTacticalFamiliarity : ICustomAction
+    {
+        public string Name => "MaximiseTacticalFamiliarity";
+        public string Description => "Maximise the tactical familiarity of the player and their club.";
+
+        public int Apply(EditorSession s, Entity e, string? parameter)
+        {
+            var n = 0;
+            if (e.Kind == EntityKind.Player && TrySet(s, e, "TacticalFamiliarity", 100)) n++;
+            var club = e.Kind == EntityKind.Club ? e
+                : s.TryRead(e, "Contract.Club") is int id ? s.Database.Find(EntityKind.Club, id) : null;
+            if (club is not null && TrySet(s, club, "TacticalFamiliarity", 100)) n++;
+            return n;
         }
     }
 

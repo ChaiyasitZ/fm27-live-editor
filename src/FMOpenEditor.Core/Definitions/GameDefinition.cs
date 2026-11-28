@@ -208,6 +208,19 @@ public enum FieldType
     /// game treat the list as empty (FM27 shows the player fit by the next day). It can't be set to true.
     /// </summary>
     ListFlag,
+    /// <summary>
+    /// FM27 Team Cohesion (0-100): stored per player as an 8-byte entry { i32 ownerRowIndex; u8 ownerType;
+    /// u8 value; u8 kind=0; u8 pad } inside [person + 0x78] + 0x18..0x20. On a club, reads the squad
+    /// average and writes every player in the club's squad list.
+    /// </summary>
+    TeamCohesion,
+    /// <summary>
+    /// FM27 Tactical Familiarity (0-100, raw 0-10000): stored per player inside the 0xE0-byte struct at
+    /// [person - 0x188] across 6 std::vector&lt;uint32_t&gt; instruction lists (+0x00..+0xA0, bits 0..13) and
+    /// 1 std::vector&lt;16-byte&gt; formation list (+0xC0, u16 at +0x0E). On a club, reads the squad average
+    /// and writes every player in the club's squad list.
+    /// </summary>
+    TacticalFamiliarity,
 }
 
 public sealed class FieldDef

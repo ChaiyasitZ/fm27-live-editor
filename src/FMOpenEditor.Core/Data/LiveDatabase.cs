@@ -23,6 +23,7 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
     // Where each RTTI-found record's object starts: the record is the vtable slot of one base class,
     // and squad lists hold the start of the whole object.
     private readonly Dictionary<nint, int> _objectOffset = [];
+    private readonly Dictionary<nint, nint> _personByObjectStart = [];
     private List<RttiClass>? _rttiClasses;
     private HashSet<nint> _humanRecords = [];
     private DateOnly? _cachedGameDate;
@@ -115,6 +116,7 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         _byId.Clear();
         _byAddress.Clear();
         _objectOffset.Clear();
+        _personByObjectStart.Clear();
         var rttiRecords = ScanRttiCollections();
         var humans = new List<Entity>();
         foreach (var kind in Enum.GetValues<EntityKind>())
@@ -140,6 +142,11 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
                         list.Add(e);
                         ids.TryAdd(id, e);
                         _byAddress.TryAdd(addr, e);
+                        if (kind == EntityKind.Player)
+                        {
+                            _personByObjectStart.TryAdd(addr, addr);
+                            _personByObjectStart.TryAdd(addr - _objectOffset.GetValueOrDefault(addr), addr);
+                        }
                         if (_humanRecords.Contains(addr)) humans.Add(e);
                     }
                 }
@@ -291,6 +298,16 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
             var zeros = new byte[field.ElementBytes];
             foreach (var element in ListElements(entity.Address, field))
                 Put(element + (nint)GameDefinition.ParseOffset(field.ElementOffset!), zeros);
+            return;
+        }
+        if (field.Type == FieldType.TeamCohesion)
+        {
+            WriteTeamCohesion(entity, field, prop, value);
+            return;
+        }
+        if (field.Type == FieldType.TacticalFamiliarity)
+        {
+            WriteTacticalFamiliarity(entity, field, prop, value);
             return;
         }
         var addr = FieldAddress(entity.Address, field)
@@ -619,6 +636,8 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
             var at = field.ParsedElementOffset;
             return ListElements(recordBase, field).Any(e => _memory.ReadBytes(e + at, field.ElementBytes).Any(b => b != 0));
         }
+        if (field.Type == FieldType.TeamCohesion) return ReadTeamCohesion(recordBase, field);
+        if (field.Type == FieldType.TacticalFamiliarity) return ReadTacticalFamiliarity(recordBase, field);
         if (FieldAddress(recordBase, field) is not { } addr) return null;
         if (field.ListEntry is { } entry) return ReadEntry(addr, field, entry, kind);
         switch (field.Type)

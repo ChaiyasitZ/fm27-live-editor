@@ -46,11 +46,16 @@ This fork focuses on eliminating UI freezes, search lag, and selection delays wh
 - **Shared Reference Options Cache (`ReferenceEditorViewModel`)**: Reference dropdowns (`Club`, `City`, `Nation`, `Competition`, `Language`) now share a versioned, sorted options cache per `EditorSession` with an `O(1)` ID dictionary lookup instead of rebuilding and re-sorting 50,000+ clubs and 30,000+ cities every time a different player is selected.
 - **Lazy Tab Construction (`PropertyGroupViewModel`)**: Selecting an entity in the grid now constructs and reads property editors only for the active tab (e.g., `Profile`), deferring other tabs (`Technical`, `Mental`, `Physical`, `Contract`, `Bonuses`, etc.) until the user switches to them.
 
+### 4. New FM27 Memory Mappings: Team Cohesion & Tactical Familiarity
+- **Team Cohesion (`0–100`)**: Reverse-engineered from FM27's official In-Game Editor handler (`TEAM_IMPROVE_TEAM_COHESION_ACTION_UI_HANDLER_SERVER`), reading and writing each player's active club cohesion entry inside `[person + 0x78] + 0x18..0x20` as well as full-squad club editing.
+- **Tactical Familiarity (`0–100`)**: Reverse-engineered from FM27's tactical understanding handler (`TEAM_MAXIMISE_TACTICAL_UNDERSTANDING_ACTION_UI_HANDLER_SERVER`), reading and writing all 6 tactical instruction familiarity slots (`+0x00..+0xA0`) and formation familiarity (`+0xC0`) inside `[person - 0x188]` for individual players and entire club squads.
+- **Enhanced `Inspire` Preset**: Maximizes both **Team Cohesion** and **Tactical Familiarity** for the player and their club in one click.
+
 ---
 
 ## ✨ Key Features
 
-- **Live Player & Staff Editing**: Edit attributes, CA/PA (with automatic ability balancing), positions, reputation, condition, morale, and contract details. Edits are staged until you click **Save changes** (or enable **Save instantly**), with full **Undo last save** support.
+- **Live Player & Staff Editing**: Edit attributes, CA/PA (with automatic ability balancing), positions, reputation, condition, morale, **team cohesion**, **tactical familiarity**, and contract details. Edits are staged until you click **Save changes** (or enable **Save instantly**), with full **Undo last save** support.
 - **One-Click Presets & Mass Edit**: Apply JSON presets (**Heal**, **Inspire**, **Make WonderKid**, **Max Attributes**, **Rich Owner**, **Top Facilities**, **Remove Bans**, **Remove Brexit**) or mass-edit any property across selected rows.
 - **Advanced Search & Compare**: Filter by any combination of properties and compare two records side by side.
 - **Club & Competition Management**: Edit club finances, transfer/wage budgets, facilities, kits, stadiums, and league standings across **17 record types and ~540 mapped fields**.

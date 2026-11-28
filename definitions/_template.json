@@ -788,6 +788,20 @@
         "maxLength": 64,
         "verified": false
       },
+      "TeamCohesion": {
+        "offset": null,
+        "type": "u8",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "TacticalFamiliarity": {
+        "offset": null,
+        "type": "u8",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
       "IsInjured": {
         "offset": null,
         "type": "bool",
@@ -1192,6 +1206,13 @@
         "verified": false
       },
       "TeamCohesion": {
+        "offset": null,
+        "type": "u8",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "TacticalFamiliarity": {
         "offset": null,
         "type": "u8",
         "scale": 1,
