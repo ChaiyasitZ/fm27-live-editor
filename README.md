@@ -51,6 +51,21 @@ This fork focuses on eliminating UI freezes, search lag, and selection delays wh
 - **Tactical Familiarity (`0–100`)**: Reverse-engineered from FM27's tactical understanding handler (`TEAM_MAXIMISE_TACTICAL_UNDERSTANDING_ACTION_UI_HANDLER_SERVER`), reading and writing all 6 tactical instruction familiarity slots (`+0x00..+0xA0`) and formation familiarity (`+0xC0`) inside `[person - 0x188]` for individual players and entire club squads.
 - **Enhanced `Inspire` Preset**: Maximizes both **Team Cohesion** and **Tactical Familiarity** for the player and their club in one click.
 
+### 5. Memory Safety, Thread-Safe Refresh & Sanity Guard (Phase 4)
+- **Per-Entity Identity Guard (`StaleEntityException`)**: Verifies every record's C++ vtable pointer and record ID in memory before any write, preventing writes to freed or reused objects and automatically dropping stale records from `AttributeWatcher` and `TransferService`.
+- **Atomic Snapshot Swap & Non-Blocking Refresh**: `LiveDatabase.Refresh()` builds a complete immutable index snapshot and swaps it atomically (`volatile`), eliminating read/write dictionary race conditions with background warm-up or search threads. `RefreshCommand` now runs asynchronously off the UI thread.
+- **Numeric Version Matching & Connection Sanity Self-Check**: Sorts definition versions numerically (`Version.TryParse`) and samples up to 200 live players on connect to validate CA/PA, birth dates, UTF-8 names, and attributes, automatically locking into **Read-Only mode** if offsets appear mismatched.
+
+### 6. Data-Driven Schema, Background Watcher & Diagnostics (Phase 5)
+- **100% Data-Driven Cohesion & Tactical Schema**: All struct layouts, vector offsets, masks, and dirty flags for `TeamCohesion` (`CohesionLayoutDef`) and `TacticalFamiliarity` (`TacticalLayoutDef`) reside in JSON definitions (`definitions/fm27-27.0.1.json`) rather than hardcoded C# constants.
+- **Auto-Invalidate Sort Cache on `GameDate` Advance & Off-Thread Watcher**: Automatically clears cached sort values when the in-game date advances and runs periodic `Watcher.Tick()` / `Transfers.Tick()` checks on a background thread.
+- **Diagnostics Logger (`DiagnosticLog`)**: Records errors and warnings to `%LOCALAPPDATA%/FMOpenEditor/logs/editor.log` and adds a one-click **Copy diagnostics** button in Settings.
+
+### 7. Block Memory Reader, Watch Persistence & Edit Recipes (Phase 6)
+- **Thread-Local Block Memory Cache (`1 KB` Window)**: Batches adjacent field reads around a record base (`[recordBase - 0x200, recordBase + 0x200)`) into a single `ReadProcessMemory` syscall during search, watcher ticks, ability balancing, and stats copy, invalidated immediately on any write.
+- **Persistent Watch List & Scheduled Transfers (`SessionStateStore`)**: Automatically saves and restores frozen/only-up attribute watches and scheduled transfers across sessions by game **Unique ID** (`%LOCALAPPDATA%/FMOpenEditor/session-state.json`).
+- **Portable Edit Recipes (`EditRecipe`)**: Export staged or committed edits to JSON keyed by Unique ID and re-apply them to another save or after reloading.
+
 ---
 
 ## ✨ Key Features

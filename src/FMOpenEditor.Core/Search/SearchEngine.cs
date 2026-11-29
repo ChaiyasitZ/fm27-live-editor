@@ -53,6 +53,7 @@ public static class SearchEngine
 
         var sortKey = query.SortKey is { } k && session.IsSupported(query.Kind, k) ? k : null;
         var sourceList = query.Source as IReadOnlyList<Entity> ?? query.Source?.ToList() ?? session.GetAll(query.Kind);
+        using var batch = (session.Database as Data.LiveDatabase)?.BeginBatchRead();
 
         if (sourceList.Count > ParallelThreshold)
         {

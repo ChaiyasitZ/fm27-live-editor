@@ -14,6 +14,7 @@ public sealed partial class LiveDatabase
         byte[]? before = null;
         if (_recording is not null) before = _memory.ReadBytes(address, data.Length);
         _memory.WriteChecked(address, data);
+        NotifyMemoryWritten();
         _recording?.Add(new MemoryPatch(address, before!, data.ToArray()));
     }
 
@@ -44,6 +45,7 @@ public sealed partial class LiveDatabase
         }
         if (changed > 0) throw new UndoRefusedException(changed);
         for (var i = patches.Count - 1; i >= 0; i--) _memory.WriteChecked(patches[i].Address, patches[i].Before);
+        NotifyMemoryWritten();
     }
 
     // ---- noticing a reload ----

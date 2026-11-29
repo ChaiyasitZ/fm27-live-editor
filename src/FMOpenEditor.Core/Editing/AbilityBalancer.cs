@@ -54,6 +54,7 @@ internal sealed class AbilityBalancer(EditorSession session)
     public IEnumerable<(string Key, int Value)> OnAttributeSet(Entity entity, string key, object? before)
     {
         if (!Watches(entity, key) || !session.IsSupported(entity.Kind, Current)) yield break;
+        using var batch = (session.Database as Data.LiveDatabase)?.BeginBatchRead();
 
         int target;
         if (Weights is { } weights)

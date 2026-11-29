@@ -96,6 +96,9 @@
         <Button Command="{Binding RescanCommand}" Margin="0,0,6,6" ToolTip.Tip="Read the packs again after installing new ones">
           <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Kind="refresh" Size="14" /><TextBlock Text="Rescan" /></StackPanel>
         </Button>
+        <Button Command="{Binding CopyDiagnosticsCommand}" Margin="0,0,6,6" ToolTip.Tip="Copy game build, definition and recent log diagnostics to the clipboard">
+          <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Kind="flask" Size="14" /><TextBlock Text="Copy diagnostics" /></StackPanel>
+        </Button>
       </WrapPanel>
     </StackPanel>
   </StackPanel>

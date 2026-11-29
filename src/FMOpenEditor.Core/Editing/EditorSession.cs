@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using FMOpenEditor.Core.Data;
+using FMOpenEditor.Core.Diagnostics;
 using FMOpenEditor.Core.Model;
 
 namespace FMOpenEditor.Core.Editing;
@@ -17,6 +18,8 @@ public sealed class EditorSession : IDisposable
     private readonly ConcurrentDictionary<EntityKind, int> _nameVersions = new();
     private int _refreshGeneration;
     private CancellationTokenSource? _warmUpCts;
+    private Task? _warmUpTask;
+    private DateOnly? _lastKnownGameDate;
 
     /// <summary>Version token for cached names of <paramref name="kind"/>; increments when any name of that kind changes.</summary>
     public int NameVersionOf(EntityKind kind) => (_refreshGeneration << 16) ^ _nameVersions.GetValueOrDefault(kind);
@@ -52,6 +55,7 @@ public sealed class EditorSession : IDisposable
     public EditorSession(IGameDatabase database)
     {
         Database = database;
+        _lastKnownGameDate = database.GameDate;
         Watcher = new AttributeWatcher(this);
         _ability = new AbilityBalancer(this);
         Transfers = new TransferService(this);
@@ -59,6 +63,24 @@ public sealed class EditorSession : IDisposable
     }
 
     public DateOnly GameDate => Database.GameDate;
+
+    /// <summary>
+    /// Checks whether the in-game date has advanced since the last check; when it has, clears cached
+    /// sort values (CA, balance, reputation, age) so sorting reflects the new day's numbers.
+    /// </summary>
+    public bool CheckDateChanged()
+    {
+        var current = Database.GameDate;
+        if (_lastKnownGameDate is null)
+        {
+            _lastKnownGameDate = current;
+            return false;
+        }
+        if (current == _lastKnownGameDate.Value) return false;
+        _lastKnownGameDate = current;
+        _sortValues.Clear();
+        return true;
+    }
 
     public IReadOnlyList<Entity> GetAll(EntityKind kind) => Database.GetAll(kind);
 
@@ -154,6 +176,7 @@ public sealed class EditorSession : IDisposable
     /// </summary>
     public object? SortValueOf(Entity entity, string key)
     {
+        CheckDateChanged();
         if (_sortValues.TryGetValue((entity, key), out var cached)) return cached;
         var def = PropertyCatalog.Get(entity.Kind, key);
         var v = TryRead(entity, key);
@@ -171,7 +194,7 @@ public sealed class EditorSession : IDisposable
         _warmUpCts?.Cancel();
         var cts = _warmUpCts = new CancellationTokenSource();
         var token = cts.Token;
-        return Task.Run(() =>
+        return _warmUpTask = Task.Run(() =>
         {
             try
             {
@@ -205,7 +228,7 @@ public sealed class EditorSession : IDisposable
                 }
             }
             catch (OperationCanceledException) { }
-            catch (Exception) { }
+            catch (Exception ex) { DiagnosticLog.Error("WarmUp", ex); }
         }, token);
     }
 
@@ -320,8 +343,33 @@ public sealed class EditorSession : IDisposable
     public void Refresh()
     {
         _warmUpCts?.Cancel();
+        if (_warmUpTask is { IsCompleted: false } task)
+        {
+            try { task.Wait(1000); }
+            catch (Exception) { }
+        }
         Database.Refresh();
+        ResetCachesAfterRefresh();
+    }
+
+    /// <summary>Cancels and awaits any in-flight warm-up, refreshes the database off the UI thread, and restarts warm-up.</summary>
+    public async Task RefreshAsync()
+    {
+        _warmUpCts?.Cancel();
+        if (_warmUpTask is { } task)
+        {
+            try { await task.ConfigureAwait(false); }
+            catch (Exception) { }
+        }
+        if (Database.IsLive) await Task.Run(() => Database.Refresh());
+        else Database.Refresh();
+        ResetCachesAfterRefresh();
+    }
+
+    private void ResetCachesAfterRefresh()
+    {
         _refreshGeneration++;
+        _lastKnownGameDate = Database.GameDate;
         _names.Clear();
         _displayNames.Clear();
         _ability.Reset();

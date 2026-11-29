@@ -1,3 +1,4 @@
+using FMOpenEditor.Core.Diagnostics;
 using FMOpenEditor.Core.Model;
 
 namespace FMOpenEditor.Core.Editing;
@@ -23,23 +24,37 @@ public sealed record Watch(Entity Entity, string Key, WatchMode Mode)
 public sealed class AttributeWatcher(EditorSession session)
 {
     private readonly Dictionary<(Entity, string), Watch> _watches = [];
+    private readonly object _gate = new();
 
-    public IReadOnlyCollection<Watch> Watches => _watches.Values;
+    public IReadOnlyCollection<Watch> Watches
+    {
+        get { lock (_gate) return _watches.Values.ToList(); }
+    }
     public event Action? Changed;
 
-    public bool IsWatched(Entity entity) => _watches.Keys.Any(k => k.Item1 == entity);
+    public bool IsWatched(Entity entity)
+    {
+        lock (_gate) return _watches.Keys.Any(k => k.Item1 == entity);
+    }
 
-    public WatchMode? ModeOf(Entity entity) =>
-        _watches.Values.FirstOrDefault(w => w.Entity == entity)?.Mode;
+    public WatchMode? ModeOf(Entity entity)
+    {
+        lock (_gate) return _watches.Values.FirstOrDefault(w => w.Entity == entity)?.Mode;
+    }
 
     /// <summary>Watches every attribute of <paramref name="entity"/> that the game version supports.</summary>
     public int WatchAttributes(Entity entity, WatchMode mode)
     {
         var count = 0;
-        foreach (var p in PropertyCatalog.For(entity.Kind).Where(p => p.IsAttribute && session.CanEdit(entity.Kind, p.Key)))
+        var props = PropertyCatalog.For(entity.Kind).Where(p => p.IsAttribute && session.CanEdit(entity.Kind, p.Key)).ToList();
+        using var batch = (session.Database as Data.LiveDatabase)?.BeginBatchRead();
+        lock (_gate)
         {
-            _watches[(entity, p.Key)] = new Watch(entity, p.Key, mode) { Value = session.TryRead(entity, p.Key) };
-            count++;
+            foreach (var p in props)
+            {
+                _watches[(entity, p.Key)] = new Watch(entity, p.Key, mode) { Value = session.TryRead(entity, p.Key) };
+                count++;
+            }
         }
         Changed?.Invoke();
         return count;
@@ -47,34 +62,56 @@ public sealed class AttributeWatcher(EditorSession session)
 
     public void Watch(Entity entity, string key, WatchMode mode)
     {
-        _watches[(entity, key)] = new Watch(entity, key, mode) { Value = session.TryRead(entity, key) };
+        var val = session.TryRead(entity, key);
+        lock (_gate) _watches[(entity, key)] = new Watch(entity, key, mode) { Value = val };
+        Changed?.Invoke();
+    }
+
+    internal void RestoreWatch(Entity entity, string key, WatchMode mode, object? value)
+    {
+        lock (_gate) _watches[(entity, key)] = new Watch(entity, key, mode) { Value = value };
         Changed?.Invoke();
     }
 
     public void Unwatch(Entity entity)
     {
-        foreach (var k in _watches.Keys.Where(k => k.Item1 == entity).ToList()) _watches.Remove(k);
+        lock (_gate)
+        {
+            foreach (var k in _watches.Keys.Where(k => k.Item1 == entity).ToList()) _watches.Remove(k);
+        }
         Changed?.Invoke();
     }
 
     public void Clear()
     {
-        _watches.Clear();
+        lock (_gate) _watches.Clear();
         Changed?.Invoke();
     }
 
     /// <summary>An edit by the user becomes the new value to hold.</summary>
     internal void OnEdited(Entity entity, string key, object? value)
     {
-        if (_watches.TryGetValue((entity, key), out var w)) w.Value = value;
+        lock (_gate)
+        {
+            if (_watches.TryGetValue((entity, key), out var w)) w.Value = value;
+        }
     }
 
     /// <summary>Checks every watch against the game. Returns how many values were restored.</summary>
     public int Tick()
     {
-        var restored = 0;
-        foreach (var w in _watches.Values)
+        List<Watch> snapshot;
+        lock (_gate)
         {
+            if (_watches.Count == 0) return 0;
+            snapshot = _watches.Values.ToList();
+        }
+        var restored = 0;
+        List<Entity>? stale = null;
+        using var batch = (session.Database as Data.LiveDatabase)?.BeginBatchRead();
+        foreach (var w in snapshot)
+        {
+            if (stale is not null && stale.Contains(w.Entity)) continue;
             object? now;
             try { now = session.Database.Read(w.Entity, w.Key); }
             catch (Exception) { continue; }
@@ -94,7 +131,20 @@ public sealed class AttributeWatcher(EditorSession session)
                 session.Database.Write(w.Entity, w.Key, w.Value);
                 restored++;
             }
-            catch (Exception) { /* entity may be gone (retired, deleted); keep trying next tick */ }
+            catch (Data.StaleEntityException ex)
+            {
+                stale ??= [];
+                stale.Add(w.Entity);
+                DiagnosticLog.Warn("Watcher", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Error("Watcher", ex, $"Restore {w.Entity} {w.Key}");
+            }
+        }
+        if (stale is not null)
+        {
+            foreach (var dead in stale) Unwatch(dead);
         }
         if (restored > 0) session.RaiseValuesChanged();
         return restored;

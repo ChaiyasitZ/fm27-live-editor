@@ -369,10 +369,68 @@ public sealed class FieldDef
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int ElementBytes { get; set; }
 
+    /// <summary>Layout parameters for <see cref="FieldType.TeamCohesion"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CohesionLayoutDef? Cohesion { get; set; }
+
+    /// <summary>Layout parameters for <see cref="FieldType.TacticalFamiliarity"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TacticalLayoutDef? Tactical { get; set; }
+
+    /// <summary>Marks a newly reverse-engineered field as experimental in metadata/diagnostics.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Experimental { get; set; }
+
     /// <summary>Set by whoever verified this field in-game.</summary>
     public bool Verified { get; set; }
 
     [JsonIgnore] public bool IsMapped => !string.IsNullOrWhiteSpace(_offset);
+}
+
+/// <summary>
+/// Data-driven layout of a player's team-cohesion relation list (<see cref="FieldType.TeamCohesion"/>).
+/// </summary>
+public sealed class CohesionLayoutDef
+{
+    public int Stride { get; set; } = 8;
+    public string OwnerRowOffset { get; set; } = "0x0";
+    public string OwnerTypeOffset { get; set; } = "0x4";
+    public List<int> OwnerTypes { get; set; } = [1, 2];
+    public int ClubOwnerType { get; set; } = 1;
+    public string ValueOffset { get; set; } = "0x5";
+    public string KindOffset { get; set; } = "0x6";
+    public int Kind { get; set; } = 0;
+    public string ClubRowIndexOffset { get; set; } = "0x8";
+    public int MaxRaw { get; set; } = 100;
+
+    [JsonIgnore] public nint ParsedOwnerRowOffset => (nint)GameDefinition.ParseOffset(OwnerRowOffset);
+    [JsonIgnore] public nint ParsedOwnerTypeOffset => (nint)GameDefinition.ParseOffset(OwnerTypeOffset);
+    [JsonIgnore] public nint ParsedValueOffset => (nint)GameDefinition.ParseOffset(ValueOffset);
+    [JsonIgnore] public nint ParsedKindOffset => (nint)GameDefinition.ParseOffset(KindOffset);
+    [JsonIgnore] public nint ParsedClubRowIndexOffset => (nint)GameDefinition.ParseOffset(ClubRowIndexOffset);
+}
+
+/// <summary>
+/// Data-driven layout of a player's tactical familiarity block (<see cref="FieldType.TacticalFamiliarity"/>).
+/// </summary>
+public sealed class TacticalLayoutDef
+{
+    public List<string> InstructionSlots { get; set; } = ["0x0", "0x20", "0x40", "0x60", "0x80", "0xA0"];
+    public int InstructionStride { get; set; } = 4;
+    public int MaxInstructionBytes { get; set; } = 80;
+    public string InstructionMask { get; set; } = "0x3FFF";
+    public string FormationSlot { get; set; } = "0xC0";
+    public int FormationStride { get; set; } = 16;
+    public int MaxFormationEntries { get; set; } = 32;
+    public string FormationValueOffset { get; set; } = "0xE";
+    public string? DirtyOffset { get; set; } = "0xDC";
+    public int MaxRaw { get; set; } = 10000;
+
+    [JsonIgnore] public nint[] ParsedInstructionSlots => InstructionSlots.Select(s => (nint)GameDefinition.ParseOffset(s)).ToArray();
+    [JsonIgnore] public uint ParsedInstructionMask => (uint)GameDefinition.ParseOffset(InstructionMask);
+    [JsonIgnore] public nint ParsedFormationSlot => (nint)GameDefinition.ParseOffset(FormationSlot);
+    [JsonIgnore] public nint ParsedFormationValueOffset => (nint)GameDefinition.ParseOffset(FormationValueOffset);
+    [JsonIgnore] public nint? ParsedDirtyOffset => string.IsNullOrWhiteSpace(DirtyOffset) ? null : (nint)GameDefinition.ParseOffset(DirtyOffset);
 }
 
 /// <summary>A place in a record: pointer hops, then an offset.</summary>

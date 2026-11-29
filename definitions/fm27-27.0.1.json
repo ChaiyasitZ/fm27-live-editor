@@ -987,8 +987,21 @@
         "path": [
           "0x78"
         ],
+        "cohesion": {
+          "stride": 8,
+          "ownerRowOffset": "0x0",
+          "ownerTypeOffset": "0x4",
+          "ownerTypes": [1, 2],
+          "clubOwnerType": 1,
+          "valueOffset": "0x5",
+          "kindOffset": "0x6",
+          "kind": 0,
+          "clubRowIndexOffset": "0x8",
+          "maxRaw": 100
+        },
         "scale": 1,
         "maxLength": 64,
+        "experimental": true,
         "verified": true
       },
       "TacticalFamiliarity": {
@@ -997,8 +1010,21 @@
         "path": [
           "-0x188"
         ],
+        "tactical": {
+          "instructionSlots": ["0x0", "0x20", "0x40", "0x60", "0x80", "0xA0"],
+          "instructionStride": 4,
+          "maxInstructionBytes": 80,
+          "instructionMask": "0x3FFF",
+          "formationSlot": "0xC0",
+          "formationStride": 16,
+          "maxFormationEntries": 32,
+          "formationValueOffset": "0xE",
+          "dirtyOffset": "0xDC",
+          "maxRaw": 10000
+        },
         "scale": 100,
         "maxLength": 64,
+        "experimental": true,
         "verified": true
       },
       "IsInjured": {
@@ -2342,6 +2368,7 @@
         ],
         "scale": 1,
         "maxLength": 64,
+        "experimental": true,
         "verified": true
       },
       "TacticalFamiliarity": {
@@ -2353,6 +2380,7 @@
         ],
         "scale": 100,
         "maxLength": 64,
+        "experimental": true,
         "verified": true
       },
       "Finance.Balance": {

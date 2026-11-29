@@ -1,5 +1,7 @@
 using FMOpenEditor.Core.Data;
 using FMOpenEditor.Core.Definitions;
+using FMOpenEditor.Core.Diagnostics;
+using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Memory;
 using FMOpenEditor.Core.Model;
 
@@ -205,7 +207,13 @@ public class BitFlagAndCatalogTests
             },
             Collections =
             {
-                ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+                ["Player"] = new CollectionDef
+                {
+                    Root = "People",
+                    Layout = CollectionLayout.PointerArray,
+                    CountOffset = "0x8",
+                    Classes = [new RttiSourceDef { Class = "db::ACTUAL_PLAYER", VtableOffset = "0x288" }],
+                },
                 ["Club"] = new CollectionDef { Root = "Clubs", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
             },
             Structs =
@@ -257,5 +265,290 @@ public class BitFlagAndCatalogTests
         Assert.Equal((uint)((9 << 14) | 10000), m.ReadUInt32(tactSlots1 + 4));
         Assert.Equal(10000, m.ReadUInt16(tactForm1 + 0x0E));
         Assert.Equal(1, m.ReadByte(tact1 + 0xDC));
+    }
+
+    [Fact]
+    public void Identity_guard_blocks_writes_to_freed_entity_and_watcher_drops_it()
+    {
+        var m = new FakeMemory().Map(Module, 0x1000, writable: false).Map(Heap, 0x2000);
+        nint player = Heap + 0x200;
+        m.I64(Module + 0x800, Heap);
+        m.I64(Heap, Heap + 0x80);
+        m.I32(Heap + 8, 1);
+        m.I64(Heap + 0x80, player);
+
+        // Vtable at +0x0, Id at +0xC, Pace at +0x20.
+        nint vtable = Module + 0x400;
+        m.I64(player, vtable);
+        m.I32(player + 0xC, 777);
+        m.Bytes(player + 0x20, 75); // 15 * 5
+
+        var def = new GameDefinition
+        {
+            Roots = { ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] } },
+            Collections = { ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" } },
+            Structs =
+            {
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["Attr.Pace"] = new FieldDef { Offset = "0x20", Type = FieldType.U8, Scale = 5 },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(m, def, Module, 0x1000, "test");
+        using var session = new EditorSession(db);
+        var p = Assert.Single(db.GetAll(EntityKind.Player));
+
+        session.Watcher.Watch(p, "Attr.Pace", WatchMode.Freeze);
+        Assert.True(session.Watcher.IsWatched(p));
+
+        // The game changes Pace while the object is still alive: Watcher restores it to 15.
+        m.Bytes(player + 0x20, 50);
+        Assert.Equal(1, session.Watcher.Tick());
+        Assert.Equal(75, m.ReadByte(player + 0x20));
+
+        // Now the game frees the player and reuses the memory for another object (Id changes to 999).
+        m.I32(player + 0xC, 999);
+        m.Bytes(player + 0x20, 40);
+
+        Assert.Throws<StaleEntityException>(() => db.Write(p, "Attr.Pace", 20));
+        Assert.Equal(40, m.ReadByte(player + 0x20)); // untouched
+
+        // Watcher detects the stale entity and unwatches it automatically instead of overwriting the new object.
+        Assert.Equal(0, session.Watcher.Tick());
+        Assert.False(session.Watcher.IsWatched(p));
+        Assert.Equal(40, m.ReadByte(player + 0x20));
+
+        // Even if the ID happened to match, a corrupted vtable at +0x0 is caught too.
+        m.I32(player + 0xC, 777);
+        m.I64(player, Module + 0x555);
+        Assert.Throws<StaleEntityException>(() => db.Write(p, "Attr.Pace", 20));
+    }
+
+    [Fact]
+    public void Version_matching_sorts_numerically_and_sanity_check_enforces_read_only_on_bad_data()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "fmoe-defs-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            new GameDefinition { Game = "FM27", Version = "27.9.0", ModuleVersions = ["27.9.0+100"] }
+                .Save(Path.Combine(dir, "fm27-27.9.0.json"));
+            new GameDefinition { Game = "FM27", Version = "27.10.0", ModuleVersions = ["27.10.0+200"] }
+                .Save(Path.Combine(dir, "fm27-27.10.0.json"));
+
+            var lib = DefinitionLibrary.LoadFolder(dir);
+            var matched = lib.Match("27.11.0+300")!;
+            Assert.Equal("27.10.0", matched.Version);
+            Assert.False(DefinitionLibrary.IsExactMatch(matched, "27.11.0+300"));
+            Assert.True(DefinitionLibrary.IsExactMatch(matched, "27.10.0+200"));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+
+        // Sanity check: valid players stay writable; corrupt CA/PA switches to read-only.
+        var m = new FakeMemory().Map(Module, 0x1000, writable: false).Map(Heap, 0x2000);
+        nint p1 = Heap + 0x200, p2 = Heap + 0x300;
+        m.I64(Module + 0x800, Heap);
+        m.I64(Heap, Heap + 0x80);
+        m.I32(Heap + 8, 2);
+        m.I64(Heap + 0x80, p1);
+        m.I64(Heap + 0x88, p2);
+
+        m.I32(p1 + 0xC, 1); m.I16(p1 + 0x10, 140); m.I16(p1 + 0x12, 165);
+        m.I32(p2 + 0xC, 2); m.I16(p2 + 0x10, 120); m.I16(p2 + 0x12, 150);
+
+        var def = new GameDefinition
+        {
+            Roots = { ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] } },
+            Collections = { ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" } },
+            Structs =
+            {
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["CurrentAbility"] = new FieldDef { Offset = "0x10", Type = FieldType.I16 },
+                    ["PotentialAbility"] = new FieldDef { Offset = "0x12", Type = FieldType.I16 },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(m, def, Module, 0x1000, "test");
+        Assert.True(db.VerifySanity());
+        Assert.False(db.IsReadOnly);
+        Assert.True(db.CanWrite(EntityKind.Player, "CurrentAbility"));
+
+        // Corrupt CA to 9999 -> VerifySanity fails and locks the database to read-only.
+        m.I16(p1 + 0x10, 9999);
+        Assert.False(db.VerifySanity());
+        Assert.True(db.IsReadOnly);
+        Assert.False(db.CanWrite(EntityKind.Player, "CurrentAbility"));
+        var player = db.Find(EntityKind.Player, 2)!;
+        Assert.Throws<NotSupportedException>(() => db.Write(player, "CurrentAbility", 130));
+    }
+
+    [Fact]
+    public void Sort_cache_invalidates_when_game_date_advances_and_diagnostics_report_builds()
+    {
+        var m = new FakeMemory().Map(Module, 0x1000, writable: false).Map(Heap, 0x2000);
+        nint player = Heap + 0x200;
+        m.I64(Module + 0x800, Heap);
+        m.I64(Heap, Heap + 0x80);
+        m.I32(Heap + 8, 1);
+        m.I64(Heap + 0x80, player);
+        m.I32(player + 0xC, 1);
+        m.I16(player + 0x10, 130);
+
+        // Clock root at Module + 0x900: day 100 of 2026
+        m.I16(Module + 0x900, 100);
+        m.I16(Module + 0x902, 2026);
+
+        var def = new GameDefinition
+        {
+            DateDayBase = 1,
+            GameDateRoot = "Clock",
+            GameDate = new FieldDef { Offset = "0x0", Type = FieldType.FmDate },
+            Roots =
+            {
+                ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] },
+                ["Clock"] = new RootDef { ModuleOffset = "0x900" },
+            },
+            Collections = { ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" } },
+            Structs =
+            {
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["CurrentAbility"] = new FieldDef { Offset = "0x10", Type = FieldType.I16 },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(m, def, Module, 0x1000, "test");
+        using var session = new EditorSession(db);
+        var p = Assert.Single(db.GetAll(EntityKind.Player));
+
+        Assert.Equal(130, session.SortValueOf(p, "CurrentAbility"));
+
+        // The game changes CA in memory without moving the date: sort cache still holds 130.
+        m.I16(player + 0x10, 145);
+        Assert.Equal(130, session.SortValueOf(p, "CurrentAbility"));
+
+        // Now the game advances to the next day (and refresh/clear date tick): sort cache auto-invalidates!
+        m.I16(Module + 0x900, 101);
+        db.Refresh(); // resets 1-second GameDate cache tick
+        Assert.True(session.CheckDateChanged());
+        Assert.Equal(145, session.SortValueOf(p, "CurrentAbility"));
+
+        DiagnosticLog.Info("Test", "Diagnostics check");
+        var report = DiagnosticLog.BuildReport(session, "v1.1.0", "game_plugin.dll");
+        Assert.Contains("FM27 Live Editor Diagnostics", report);
+        Assert.Contains("Diagnostics check", report);
+    }
+
+    [Fact]
+    public void Batch_block_reader_serves_adjacent_fields_from_one_physical_read_and_invalidates_on_write()
+    {
+        var m = new FakeMemory().Map(Module, 0x1000, writable: false).Map(Heap, 0x2000);
+        nint player = Heap + 0x400; // leaves 0x200 bytes before and after
+        m.I64(Module + 0x800, Heap);
+        m.I64(Heap, Heap + 0x80);
+        m.I32(Heap + 8, 1);
+        m.I64(Heap + 0x80, player);
+
+        m.I32(player + 0xC, 10);
+        m.Bytes(player - 0x120, 60); // Attr.Corners = 12
+        m.Bytes(player - 0x11F, 70); // Attr.Crossing = 14
+        m.Bytes(player - 0x11E, 80); // Attr.Dribbling = 16
+        m.Bytes(player - 0x11D, 90); // Attr.Finishing = 18
+        m.Bytes(player + 0x70, 15);  // Attr.Adaptability = 15
+
+        var def = new GameDefinition
+        {
+            Roots = { ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] } },
+            Collections = { ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" } },
+            Structs =
+            {
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["Attr.Corners"] = new FieldDef { Offset = "-0x120", Type = FieldType.U8, Scale = 5 },
+                    ["Attr.Crossing"] = new FieldDef { Offset = "-0x11F", Type = FieldType.U8, Scale = 5 },
+                    ["Attr.Dribbling"] = new FieldDef { Offset = "-0x11E", Type = FieldType.U8, Scale = 5 },
+                    ["Attr.Finishing"] = new FieldDef { Offset = "-0x11D", Type = FieldType.U8, Scale = 5 },
+                    ["Attr.Adaptability"] = new FieldDef { Offset = "0x70", Type = FieldType.U8, Scale = 1 },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(m, def, Module, 0x1000, "test");
+        var p = Assert.Single(db.GetAll(EntityKind.Player));
+
+        using (db.BeginBatchRead())
+        {
+            var before = db.PhysicalReadCount;
+            Assert.Equal(12, db.Read(p, "Attr.Corners"));
+            Assert.Equal(14, db.Read(p, "Attr.Crossing"));
+            Assert.Equal(16, db.Read(p, "Attr.Dribbling"));
+            Assert.Equal(18, db.Read(p, "Attr.Finishing"));
+            Assert.Equal(15, db.Read(p, "Attr.Adaptability"));
+            // All 5 fields sit within [player - 0x200, player + 0x200) and were served by 1 block read!
+            Assert.Equal(1, db.PhysicalReadCount - before);
+
+            // Writing invalidates the cached block so the next read fetches fresh data.
+            db.Write(p, "Attr.Finishing", 20);
+            Assert.Equal(20, db.Read(p, "Attr.Finishing"));
+        }
+    }
+
+    [Fact]
+    public void Session_state_store_and_edit_recipe_persist_and_restore_by_entity_id()
+    {
+        using var s1 = new EditorSession(new DemoDatabase());
+        var p1 = s1.GetAll(EntityKind.Player)[0];
+        var c1 = s1.GetAll(EntityKind.Club).First(c => c.Id != (s1.TryRead(p1, "Contract.Club") as int?));
+
+        // 1. Freeze an attribute, schedule a future transfer, and stage two edits in s1.
+        s1.Watcher.Watch(p1, "Attr.Pace", WatchMode.Freeze);
+        var futureDate = s1.GameDate.AddDays(30);
+        var req = new TransferRequest(p1, c1) { Date = futureDate, Fee = 5_000_000, Wage = 50_000 };
+        Assert.True(s1.Transfers.RestoreScheduled(new ScheduledTransfer(req, futureDate, s1.TryRead(p1, "Contract.Club") as int?)));
+        s1.Set(p1, "Morale", 20);
+        s1.Set(c1, "TeamCohesion", 99);
+
+        var tempStateFile = Path.Combine(Path.GetTempPath(), "fmoe-state-" + Guid.NewGuid().ToString("N") + ".json");
+        var tempRecipeFile = Path.Combine(Path.GetTempPath(), "fmoe-recipe-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            SessionStateStore.Capture(s1).Save(tempStateFile);
+            EditRecipe.FromSession(s1, "My Boost").Save(tempRecipeFile);
+
+            // 2. Open a fresh session s2 and restore both the watch list/transfers and the edit recipe.
+            using var s2 = new EditorSession(new DemoDatabase());
+            var p2 = s2.Database.Find(EntityKind.Player, p1.Id)!;
+            var c2 = s2.Database.Find(EntityKind.Club, c1.Id)!;
+
+            var (watches, transfers) = SessionStateStore.Load(tempStateFile).RestoreInto(s2);
+            Assert.Equal(1, watches);
+            Assert.Equal(1, transfers);
+            Assert.True(s2.Watcher.IsWatched(p2));
+            Assert.Equal(futureDate, s2.Transfers.ScheduledFor(p2)?.Date);
+
+            var recipe = EditRecipe.Load(tempRecipeFile);
+            var (applied, skipped) = recipe.ApplyTo(s2);
+            Assert.Equal(2, applied);
+            Assert.Equal(0, skipped);
+            Assert.Equal(20, s2.Read(p2, "Morale"));
+            Assert.Equal(99, s2.Read(c2, "TeamCohesion"));
+        }
+        finally
+        {
+            if (File.Exists(tempStateFile)) File.Delete(tempStateFile);
+            if (File.Exists(tempRecipeFile)) File.Delete(tempRecipeFile);
+        }
     }
 }

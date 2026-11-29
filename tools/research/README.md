@@ -1,6 +1,6 @@
 # Research tools
 
-Python scripts that read Football Manager's own field tables to find where each value lives. They produced most of [addresses.md](../../addresses.md), and they regenerate `definitions/fm27-*.json` and `src/FMOpenEditor.Core/Model/catalog.generated.json`.
+Python scripts that read Football Manager's own field tables to find where each value lives. They produced most of [addresses.md](../../docs/research/addresses.md), and they regenerate `definitions/fm27-*.json` and `src/FMOpenEditor.Core/Model/catalog.generated.json`.
 
 They need Python 3.10+, `numpy`, `psutil`, `zstandard` and `capstone`, and a running game with a save loaded. Set the paths at the top of `memlib.py` and `emit.py` for your machine first. The scripts only read the game's memory. They write their outputs to the folder above the scripts, so copy the folder somewhere scratch before running them.
 

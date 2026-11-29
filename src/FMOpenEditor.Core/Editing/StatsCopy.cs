@@ -22,6 +22,7 @@ public static class StatsCopy
     public static PlayerStats Copy(EditorSession session, Entity player)
     {
         if (player.Kind != EntityKind.Player) throw new ArgumentException("Only players' stats can be copied.", nameof(player));
+        using var batch = (session.Database as Data.LiveDatabase)?.BeginBatchRead();
         var values = new Dictionary<string, object?>();
         foreach (var def in PropertyCatalog.For(EntityKind.Player))
             if (IsStat(def) && session.IsSupported(EntityKind.Player, def.Key) && session.TryRead(player, def.Key) is { } v)

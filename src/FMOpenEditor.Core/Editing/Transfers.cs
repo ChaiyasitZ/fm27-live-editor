@@ -118,6 +118,15 @@ public sealed class TransferService(EditorSession session)
         if (_scheduled.RemoveAll(s => s.Request.Player == player) > 0) Changed?.Invoke();
     }
 
+    internal bool RestoreScheduled(ScheduledTransfer scheduled)
+    {
+        if (!CanTransfer || scheduled.Date <= session.GameDate) return false;
+        _scheduled.RemoveAll(s => s.Request.Player == scheduled.Request.Player);
+        _scheduled.Add(scheduled);
+        Changed?.Invoke();
+        return true;
+    }
+
     public ScheduledTransfer? ScheduledFor(Entity player) => _scheduled.FirstOrDefault(s => s.Request.Player == player);
 
     /// <summary>
@@ -150,7 +159,15 @@ public sealed class TransferService(EditorSession session)
                 });
                 done++;
             }
-            catch (Exception) { /* the player may have retired or moved; drop it */ }
+            catch (Data.StaleEntityException ex)
+            {
+                _dropped.Add(s);
+                Diagnostics.DiagnosticLog.Warn("Transfers", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.DiagnosticLog.Error("Transfers", ex, $"Scheduled transfer for {s.Request.Player}");
+            }
         }
         session.RaiseValuesChanged();
         Changed?.Invoke();

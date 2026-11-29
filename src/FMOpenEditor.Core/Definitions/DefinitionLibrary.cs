@@ -33,12 +33,23 @@ public sealed class DefinitionLibrary
     /// <summary>Exact module version match first, then the newest definition for the same major version.</summary>
     public GameDefinition? Match(string moduleVersion)
     {
-        var exact = Definitions.FirstOrDefault(d => d.ModuleVersions.Contains(moduleVersion, StringComparer.OrdinalIgnoreCase));
+        var exact = Definitions.FirstOrDefault(d => IsExactMatch(d, moduleVersion));
         if (exact is not null) return exact;
         var major = moduleVersion.Split('.')[0];
         return Definitions.Where(d => d.Version.Split('.')[0] == major)
-                          .OrderByDescending(d => d.Version, StringComparer.Ordinal)
+                          .OrderByDescending(d => ParseVersion(d.Version))
                           .FirstOrDefault();
+    }
+
+    /// <summary>True when <paramref name="def"/> explicitly lists <paramref name="moduleVersion"/> or has the same numeric version.</summary>
+    public static bool IsExactMatch(GameDefinition def, string moduleVersion) =>
+        def.ModuleVersions.Contains(moduleVersion, StringComparer.OrdinalIgnoreCase)
+        || string.Equals(def.Version, moduleVersion.Split('+')[0], StringComparison.OrdinalIgnoreCase);
+
+    private static Version ParseVersion(string text)
+    {
+        var clean = text.Split('+', '-')[0];
+        return Version.TryParse(clean, out var v) ? v : new Version(0, 0);
     }
 
     /// <summary>A definition with every catalog property listed and unmapped, for contributors to fill in.</summary>

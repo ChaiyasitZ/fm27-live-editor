@@ -17,19 +17,151 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
     private readonly IDisposable? _owner;
 
     private readonly Dictionary<string, nint> _roots = [];
-    private readonly Dictionary<EntityKind, List<Entity>> _entities = [];
-    private readonly Dictionary<EntityKind, Dictionary<int, Entity>> _byId = [];
-    private readonly Dictionary<nint, Entity> _byAddress = [];
-    // Where each RTTI-found record's object starts: the record is the vtable slot of one base class,
-    // and squad lists hold the start of the whole object.
-    private readonly Dictionary<nint, int> _objectOffset = [];
-    private readonly Dictionary<nint, nint> _personByObjectStart = [];
+    private sealed class DatabaseSnapshot
+    {
+        public static readonly DatabaseSnapshot Empty = new();
+        public Dictionary<EntityKind, List<Entity>> Entities { get; init; } = [];
+        public Dictionary<EntityKind, Dictionary<int, Entity>> ById { get; init; } = [];
+        public Dictionary<nint, Entity> ByAddress { get; init; } = [];
+        // Where each RTTI-found record's object starts: the record is the vtable slot of one base class,
+        // and squad lists hold the start of the whole object.
+        public Dictionary<nint, int> ObjectOffset { get; init; } = [];
+        public Dictionary<nint, nint> ExpectedVtable { get; init; } = [];
+        public Dictionary<nint, nint> PersonByObjectStart { get; init; } = [];
+        public IReadOnlyList<Entity> HumanManagers { get; init; } = [];
+        public List<nint> Selections { get; init; } = [];
+    }
+
+    private volatile DatabaseSnapshot _snapshot = DatabaseSnapshot.Empty;
     private List<RttiClass>? _rttiClasses;
-    private HashSet<nint> _humanRecords = [];
     private DateOnly? _cachedGameDate;
     private long _gameDateTick;
+    private int _writeGeneration;
+    private int _batchReadDepth;
 
-    public IReadOnlyList<Entity> HumanManagers { get; private set; } = [];
+    private struct BlockCacheSlot
+    {
+        public LiveDatabase? Db;
+        public nint Start;
+        public int Length;
+        public int WriteGen;
+        public long TickMs;
+        public byte[] Buffer;
+    }
+
+    [ThreadStatic] private static BlockCacheSlot _tlsBlock0;
+    [ThreadStatic] private static BlockCacheSlot _tlsBlock1;
+    [ThreadStatic] private static int _tlsNextSlot;
+
+    /// <summary>Number of underlying <see cref="IMemoryAccess.Read"/> block/direct calls performed (for diagnostics and tests).</summary>
+    public long PhysicalReadCount => Interlocked.Read(ref _physicalReadCount);
+    private long _physicalReadCount;
+
+    /// <summary>
+    /// Enables thread-local 1 KB block caching around record base addresses for the duration of a batch
+    /// read operation (such as <see cref="Editing.AttributeWatcher.Tick"/>, search filtering, or loading an entity editor).
+    /// Also active automatically when reading from a live <see cref="ProcessMemory"/>.
+    /// </summary>
+    public IDisposable BeginBatchRead()
+    {
+        Interlocked.Increment(ref _batchReadDepth);
+        InvalidateThreadBlocks();
+        return new BatchReadScope(this);
+    }
+
+    private sealed class BatchReadScope(LiveDatabase db) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            Interlocked.Decrement(ref db._batchReadDepth);
+            InvalidateThreadBlocks();
+        }
+    }
+
+    internal void NotifyMemoryWritten()
+    {
+        Interlocked.Increment(ref _writeGeneration);
+        InvalidateThreadBlocks();
+    }
+
+    private static void InvalidateThreadBlocks()
+    {
+        _tlsBlock0.Db = null;
+        _tlsBlock1.Db = null;
+    }
+
+    private bool UseBlockCache => _batchReadDepth > 0 || _memory is ProcessMemory;
+
+    private byte[] ReadCachedBytes(nint address, int count, nint hintBase = 0)
+    {
+        if (UseBlockCache && count is > 0 and <= 64)
+        {
+            var now = Environment.TickCount64;
+            var gen = Volatile.Read(ref _writeGeneration);
+            if (TryReadFromSlot(ref _tlsBlock0, address, count, gen, now, out var hit0)) return hit0;
+            if (TryReadFromSlot(ref _tlsBlock1, address, count, gen, now, out var hit1)) return hit1;
+
+            // Populate a 0x400-byte window around hintBase (or a 0x200-byte window around address).
+            var blockStart = hintBase != 0 && address >= hintBase - 0x200 && address + count <= hintBase + 0x200
+                ? hintBase - 0x200
+                : address;
+            var blockLen = blockStart == address ? 0x200 : 0x400;
+            if (blockStart > 0 && address >= blockStart && address + count <= blockStart + blockLen)
+            {
+                var buf = new byte[blockLen];
+                if (_memory.Read(blockStart, buf))
+                {
+                    Interlocked.Increment(ref _physicalReadCount);
+                    ref var target = ref (_tlsNextSlot++ & 1) == 0 ? ref _tlsBlock0 : ref _tlsBlock1;
+                    target = new BlockCacheSlot
+                    {
+                        Db = this,
+                        Start = blockStart,
+                        Length = blockLen,
+                        WriteGen = gen,
+                        TickMs = now,
+                        Buffer = buf,
+                    };
+                    var slice = new byte[count];
+                    Buffer.BlockCopy(buf, (int)(address - blockStart), slice, 0, count);
+                    return slice;
+                }
+            }
+        }
+        Interlocked.Increment(ref _physicalReadCount);
+        return _memory.ReadBytes(address, count);
+    }
+
+    private bool TryReadFromSlot(ref BlockCacheSlot slot, nint address, int count, int gen, long now, out byte[] result)
+    {
+        if (ReferenceEquals(slot.Db, this)
+            && slot.WriteGen == gen
+            && now - slot.TickMs <= 50
+            && address >= slot.Start
+            && address + count <= slot.Start + slot.Length)
+        {
+            result = new byte[count];
+            Buffer.BlockCopy(slot.Buffer, (int)(address - slot.Start), result, 0, count);
+            return true;
+        }
+        result = [];
+        return false;
+    }
+
+    public IReadOnlyList<Entity> HumanManagers => _snapshot.HumanManagers;
+
+    /// <summary>When true, all writes are refused (for example, when attached to an unverified build or after a failed sanity check).</summary>
+    public bool IsReadOnly { get; private set; }
+    public string? ReadOnlyReason { get; private set; }
+
+    public void SetReadOnly(string reason)
+    {
+        IsReadOnly = true;
+        ReadOnlyReason = reason;
+        if (!Warnings.Contains(reason)) Warnings.Add(reason);
+    }
 
     public string DisplayName { get; }
     public bool IsLive => true;
@@ -112,12 +244,14 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
     public void Refresh()
     {
         _cachedGameDate = null;
-        _entities.Clear();
-        _byId.Clear();
-        _byAddress.Clear();
-        _objectOffset.Clear();
-        _personByObjectStart.Clear();
-        var rttiRecords = ScanRttiCollections();
+        NotifyMemoryWritten();
+        var entities = new Dictionary<EntityKind, List<Entity>>();
+        var byId = new Dictionary<EntityKind, Dictionary<int, Entity>>();
+        var byAddress = new Dictionary<nint, Entity>();
+        var objectOffset = new Dictionary<nint, int>();
+        var expectedVtable = new Dictionary<nint, nint>();
+        var personByObjectStart = new Dictionary<nint, nint>();
+        var rttiRecords = ScanRttiCollections(objectOffset, expectedVtable, out var humanRecords, out var selections);
         var humans = new List<Entity>();
         foreach (var kind in Enum.GetValues<EntityKind>())
         {
@@ -132,6 +266,7 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
                 try
                 {
                     var idField = FieldsFor(kind)?.GetValueOrDefault("Id");
+                    var canRecordHead = idField is { IsMapped: true } && idField.ParsedPath.Length == 0 && idField.ParsedOffset >= 8;
                     var index = 0;
                     foreach (var addr in records)
                     {
@@ -141,13 +276,20 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
                         var e = new Entity(kind, id, addr);
                         list.Add(e);
                         ids.TryAdd(id, e);
-                        _byAddress.TryAdd(addr, e);
+                        byAddress.TryAdd(addr, e);
+                        if (canRecordHead && !expectedVtable.ContainsKey(addr) && TryReadPointer(addr, out var head) && head != 0)
+                            expectedVtable[addr] = head;
                         if (kind == EntityKind.Player)
                         {
-                            _personByObjectStart.TryAdd(addr, addr);
-                            _personByObjectStart.TryAdd(addr - _objectOffset.GetValueOrDefault(addr), addr);
+                            personByObjectStart.TryAdd(addr, addr);
+                            personByObjectStart.TryAdd(addr - objectOffset.GetValueOrDefault(addr), addr);
+                            foreach (var src in col.Classes ?? [])
+                            {
+                                var classOffset = (int)GameDefinition.ParseOffset(src.VtableOffset);
+                                if (classOffset != 0) personByObjectStart.TryAdd(addr - classOffset, addr);
+                            }
                         }
-                        if (_humanRecords.Contains(addr)) humans.Add(e);
+                        if (humanRecords.Contains(addr)) humans.Add(e);
                     }
                 }
                 catch (Exception ex)
@@ -155,21 +297,36 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
                     Warnings.Add($"{kind} list: {ex.Message}");
                 }
             }
-            _entities[kind] = list;
-            _byId[kind] = ids;
+            entities[kind] = list;
+            byId[kind] = ids;
         }
+        _snapshot = new DatabaseSnapshot
+        {
+            Entities = entities,
+            ById = byId,
+            ByAddress = byAddress,
+            ObjectOffset = objectOffset,
+            ExpectedVtable = expectedVtable,
+            PersonByObjectStart = personByObjectStart,
+            HumanManagers = humans,
+            Selections = selections,
+        };
         TakeFingerprint();
-        HumanManagers = humans;
     }
 
     /// <summary>
     /// Resolves every <see cref="CollectionLayout.RttiInstances"/> collection with one RTTI lookup and one
     /// pass over the heap. Keyed by entity kind name; each list is in address order without duplicates.
     /// </summary>
-    private Dictionary<string, List<nint>> ScanRttiCollections()
+    private Dictionary<string, List<nint>> ScanRttiCollections(
+        Dictionary<nint, int> objectOffset,
+        Dictionary<nint, nint> expectedVtable,
+        out HashSet<nint> humanRecords,
+        out List<nint> selections)
     {
         var result = new Dictionary<string, List<nint>>();
-        _humanRecords = [];
+        humanRecords = [];
+        selections = [];
         var wanted = _def.Collections.Where(c => c.Value.Layout == CollectionLayout.RttiInstances).ToList();
         if (wanted.Count == 0) return result;
 
@@ -207,12 +364,18 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
             .Distinct().Select(v => new RttiVtable(v, 0, 0)).ToList();
         var max = wanted.Max(c => c.Value.MaxCount);
         var scan = RttiScanner.FindInstances(_memory, all, _moduleBase, _moduleSize, max);
-        _selections = _selectionVtable != 0 ? scan.Samples.GetValueOrDefault(_selectionVtable)?.ToList() ?? [] : [];
-        _humanRecords = humanVtables.SelectMany(v => scan.Samples.GetValueOrDefault(v) ?? []).ToHashSet();
+        selections = _selectionVtable != 0 ? scan.Samples.GetValueOrDefault(_selectionVtable)?.ToList() ?? [] : [];
+        humanRecords = humanVtables.SelectMany(v => scan.Samples.GetValueOrDefault(v) ?? []).ToHashSet();
         foreach (var (kind, vtables) in vtablesByKind)
         {
             foreach (var v in vtables)
-                foreach (var r in scan.Samples.GetValueOrDefault(v) ?? []) _objectOffset.TryAdd(r, offsetOf[v]);
+            {
+                foreach (var r in scan.Samples.GetValueOrDefault(v) ?? [])
+                {
+                    objectOffset.TryAdd(r, offsetOf[v]);
+                    expectedVtable.TryAdd(r, v);
+                }
+            }
             var records = vtables.SelectMany(v => scan.Samples.GetValueOrDefault(v) ?? []).Distinct().Order().ToList();
             var cap = _def.Collections[kind].MaxCount;
             if (records.Count > cap) { Warnings.Add($"{kind} list: {records.Count:N0} objects, more than the {cap:N0} allowed."); records = records[..cap]; }
@@ -259,10 +422,10 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         }
     }
 
-    public IReadOnlyList<Entity> GetAll(EntityKind kind) => _entities.GetValueOrDefault(kind) ?? [];
+    public IReadOnlyList<Entity> GetAll(EntityKind kind) => _snapshot.Entities.GetValueOrDefault(kind) ?? [];
 
     public Entity? Find(EntityKind kind, int id) =>
-        _byId.TryGetValue(kind, out var map) && map.TryGetValue(id, out var e) ? e : null;
+        _snapshot.ById.TryGetValue(kind, out var map) && map.TryGetValue(id, out var e) ? e : null;
 
     private Dictionary<string, FieldDef>? FieldsFor(EntityKind kind) => _def.Structs.GetValueOrDefault(kind.ToString());
 
@@ -271,7 +434,120 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
 
     public bool Supports(EntityKind kind, string key) => Field(kind, key) is not null;
 
-    public bool CanWrite(EntityKind kind, string key) => Field(kind, key) is { ReadOnly: false };
+    public bool CanWrite(EntityKind kind, string key) => !IsReadOnly && Field(kind, key) is { ReadOnly: false };
+
+    /// <summary>
+    /// Verifies that <paramref name="entity"/>'s memory address still holds the expected vtable and record ID.
+    /// Throws <see cref="StaleEntityException"/> if the game has freed or reused that address.
+    /// </summary>
+    private void EnsureEntityIdentity(Entity entity)
+    {
+        if (entity.Address == 0) return;
+        var snap = _snapshot;
+        if (snap.ExpectedVtable.TryGetValue(entity.Address, out var expectedVt))
+        {
+            if (!TryReadPointer(entity.Address, out var actualVt) || actualVt != expectedVt)
+                throw new StaleEntityException(entity);
+        }
+        if (FieldsFor(entity.Kind)?.GetValueOrDefault("Id") is { IsMapped: true } idField)
+        {
+            long actualId;
+            try
+            {
+                if (FieldAddress(entity.Address, idField) is not { } idAddr)
+                    throw new StaleEntityException(entity);
+                actualId = (long)ReadNumber(idAddr, idField.Type);
+            }
+            catch (Exception ex) when (ex is not StaleEntityException)
+            {
+                throw new StaleEntityException(entity);
+            }
+            if ((int)actualId != entity.Id)
+                throw new StaleEntityException(entity);
+        }
+    }
+
+    private bool IsEntityIdentityValid(Entity entity)
+    {
+        try
+        {
+            EnsureEntityIdentity(entity);
+            return true;
+        }
+        catch (StaleEntityException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Samples up to <paramref name="maxSample"/> players and checks that mapped core fields (CA/PA, birth
+    /// date, name, attributes) hold plausible values. When more than <paramref name="maxFailureRate"/> fail,
+    /// switches the database to read-only mode so corrupt offsets cannot damage the save.
+    /// </summary>
+    public bool VerifySanity(int maxSample = 200, double maxFailureRate = 0.25)
+    {
+        var players = GetAll(EntityKind.Player);
+        if (players.Count == 0) return true;
+
+        var hasCa = Supports(EntityKind.Player, "CurrentAbility");
+        var hasPa = Supports(EntityKind.Player, "PotentialAbility");
+        var hasDob = Supports(EntityKind.Player, "DateOfBirth");
+        var hasName = Supports(EntityKind.Player, "FirstName") || Supports(EntityKind.Player, "LastName");
+        var hasPace = Supports(EntityKind.Player, "Attr.Pace");
+        if (!hasCa && !hasPa && !hasDob && !hasName && !hasPace) return true;
+
+        var step = Math.Max(1, players.Count / Math.Max(1, maxSample));
+        var sampled = 0;
+        var failed = 0;
+        for (var i = 0; i < players.Count && sampled < maxSample; i += step)
+        {
+            var p = players[i];
+            sampled++;
+            var ok = true;
+            try
+            {
+                if (hasCa)
+                {
+                    var ca = Read(p, "CurrentAbility") as int?;
+                    if (ca is not (>= 1 and <= 200)) ok = false;
+                    if (ok && hasPa)
+                    {
+                        var pa = Read(p, "PotentialAbility") as int?;
+                        if (pa is not ((>= 1 and <= 200) or (>= -100 and <= -1))) ok = false;
+                    }
+                }
+                if (ok && hasDob)
+                {
+                    if (Read(p, "DateOfBirth") is not DateOnly dob || dob.Year is < 1900 or > 2150) ok = false;
+                }
+                if (ok && hasName)
+                {
+                    var first = Supports(EntityKind.Player, "FirstName") ? Read(p, "FirstName") as string : null;
+                    var last = Supports(EntityKind.Player, "LastName") ? Read(p, "LastName") as string : null;
+                    var combined = $"{first}{last}";
+                    if (string.IsNullOrWhiteSpace(combined) || combined.Any(c => c == '\uFFFD' || char.IsControl(c)))
+                        ok = false;
+                }
+                if (ok && hasPace)
+                {
+                    if (Read(p, "Attr.Pace") is not int pace || pace is < 1 or > 20) ok = false;
+                }
+            }
+            catch (Exception)
+            {
+                ok = false;
+            }
+            if (!ok) failed++;
+        }
+
+        if (sampled > 0 && failed > sampled * maxFailureRate)
+        {
+            SetReadOnly($"Sanity check failed ({failed} of {sampled} sampled players had implausible values); opened in read-only mode to protect your save.");
+            return false;
+        }
+        return true;
+    }
 
     public object? Read(Entity entity, string key)
     {
@@ -281,10 +557,12 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
 
     public void Write(Entity entity, string key, object? value)
     {
+        if (IsReadOnly) throw new NotSupportedException(ReadOnlyReason ?? "This save is opened in read-only mode.");
         var field = Field(entity.Kind, key) ?? throw new NotSupportedException($"{entity.Kind}.{key} is not mapped for {_def.Version}.");
         var prop = PropertyCatalog.Get(entity.Kind, key);
         if (field.ReadOnly) throw new NotSupportedException($"{prop.Label} can be read but not changed in this version.");
         if (IsStale) throw new StaleDataException();
+        EnsureEntityIdentity(entity);
         if (field is { Type: FieldType.EntityPtr, StoreAt: not null })
         {
             // A move, which may start from no contract at all (a free agent).
@@ -429,7 +707,7 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         }
         oldGroup.Remove(next);
 
-        var member = entity.Address - _objectOffset.GetValueOrDefault(entity.Address);
+        var member = entity.Address - _snapshot.ObjectOffset.GetValueOrDefault(entity.Address);
         var list = members is null ? 0 : (nint)GameDefinition.ParseOffset(members.List);
         var add = members is null ? null : PlanAdd(next + list, member, members, oldGroup.Select(o => o + list).ToHashSet(), prop.Label);
         var selections = members is null || oldGroup.Count == 0 ? [] : PlanSelectionClears(entity.Address, oldGroup, members.List);
@@ -606,14 +884,14 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         var path = field.ParsedPath;
         for (var i = 0; i < path.Length; i++)
         {
-            addr = _memory.ReadPointer(addr + path[i]);
+            addr = (nint)BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr + path[i], 8, i == 0 ? recordBase : 0));
             if (addr == 0) return null;
         }
         return addr + field.ParsedOffset;
     }
 
     private long ReadRaw(nint recordBase, FieldDef field) =>
-        FieldAddress(recordBase, field) is { } addr ? (long)ReadNumber(addr, field.Type) : 0;
+        FieldAddress(recordBase, field) is { } addr ? (long)ReadNumber(addr, field.Type, field.ParsedPath.Length == 0 ? recordBase : 0) : 0;
 
     /// <summary>The non-null element pointers of a <see cref="FieldType.ListFlag"/> vector (none when the path is empty).</summary>
     private List<nint> ListElements(nint recordBase, FieldDef field)
@@ -640,41 +918,43 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         if (field.Type == FieldType.TacticalFamiliarity) return ReadTacticalFamiliarity(recordBase, field);
         if (FieldAddress(recordBase, field) is not { } addr) return null;
         if (field.ListEntry is { } entry) return ReadEntry(addr, field, entry, kind);
+        var hint = field.ParsedPath.Length == 0 ? recordBase : 0;
         switch (field.Type)
         {
             case FieldType.FmDate:
-                var day = _memory.ReadUInt16(addr) - _def.DateDayBase;
-                var year = _memory.ReadUInt16(addr + 2);
+                var dateRaw = ReadCachedBytes(addr, 4, hint);
+                var day = BinaryPrimitives.ReadUInt16LittleEndian(dateRaw) - _def.DateDayBase;
+                var year = BinaryPrimitives.ReadUInt16LittleEndian(dateRaw.AsSpan(2));
                 if (year is < 1 or > 9999 || day < 0) return null;
                 if (_def.DateDayBase == 1 && year <= 1900) return null;
                 return new DateOnly(year, 1, 1).AddDays(Math.Min(day, 365));
             case FieldType.FmString:
-                var str = _memory.ReadPointer(addr);
+                var str = (nint)BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr, 8, hint));
                 if (str == 0) return null;
                 var length = _memory.ReadInt32(str);
                 if (length <= 0 || length > field.MaxLength * 4) return length == 0 ? "" : null;
                 return Encoding.UTF8.GetString(_memory.ReadBytes(str + 4, length));
             case FieldType.Utf16Ptr:
-                return _memory.ReadString(_memory.ReadPointer(addr), Encoding.Unicode, field.MaxLength);
+                return _memory.ReadString((nint)BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr, 8, hint)), Encoding.Unicode, field.MaxLength);
             case FieldType.Utf8Ptr:
-                return _memory.ReadString(_memory.ReadPointer(addr), Encoding.UTF8, field.MaxLength);
+                return _memory.ReadString((nint)BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr, 8, hint)), Encoding.UTF8, field.MaxLength);
             case FieldType.Utf16Inline:
                 return _memory.ReadString(addr, Encoding.Unicode, field.MaxLength);
             case FieldType.EntityPtr:
-                var p = _memory.ReadPointer(addr);
-                return p != 0 && _byAddress.TryGetValue(p, out var e) ? e.Id : null;
+                var p = (nint)BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr, 8, hint));
+                return p != 0 && _snapshot.ByAddress.TryGetValue(p, out var e) ? e.Id : null;
         }
 
         if (field.Type == FieldType.Bool && !string.IsNullOrWhiteSpace(field.Mask))
-            return (_memory.ReadByte(addr) & field.ParsedMask) != 0;
+            return (ReadCachedBytes(addr, 1, hint)[0] & field.ParsedMask) != 0;
 
         if (field.Values is { Count: > 0 } stored)
         {
-            var index = stored.IndexOf((long)ReadNumber(addr, field.Type));
+            var index = stored.IndexOf((long)ReadNumber(addr, field.Type, hint));
             return index < 0 ? null : index;
         }
 
-        var shown = ReadNumber(addr, field.Type) / field.Scale;
+        var shown = ReadNumber(addr, field.Type, hint) / field.Scale;
         return kind switch
         {
             ValueKind.Boolean => shown != 0,
@@ -685,17 +965,17 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         };
     }
 
-    private double ReadNumber(nint addr, FieldType type) => type switch
+    private double ReadNumber(nint addr, FieldType type, nint hintBase = 0) => type switch
     {
-        FieldType.U8 or FieldType.Bool => _memory.ReadByte(addr),
-        FieldType.I8 => (sbyte)_memory.ReadByte(addr),
-        FieldType.U16 => _memory.ReadUInt16(addr),
-        FieldType.I16 => _memory.ReadInt16(addr),
-        FieldType.I32 => _memory.ReadInt32(addr),
-        FieldType.U32 => _memory.ReadUInt32(addr),
-        FieldType.I64 => _memory.ReadInt64(addr),
-        FieldType.F32 => _memory.ReadSingle(addr),
-        FieldType.F64 => _memory.ReadDouble(addr),
+        FieldType.U8 or FieldType.Bool => ReadCachedBytes(addr, 1, hintBase)[0],
+        FieldType.I8 => (sbyte)ReadCachedBytes(addr, 1, hintBase)[0],
+        FieldType.U16 => BinaryPrimitives.ReadUInt16LittleEndian(ReadCachedBytes(addr, 2, hintBase)),
+        FieldType.I16 => BinaryPrimitives.ReadInt16LittleEndian(ReadCachedBytes(addr, 2, hintBase)),
+        FieldType.I32 => BinaryPrimitives.ReadInt32LittleEndian(ReadCachedBytes(addr, 4, hintBase)),
+        FieldType.U32 => BinaryPrimitives.ReadUInt32LittleEndian(ReadCachedBytes(addr, 4, hintBase)),
+        FieldType.I64 => BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr, 8, hintBase)),
+        FieldType.F32 => BinaryPrimitives.ReadSingleLittleEndian(ReadCachedBytes(addr, 4, hintBase)),
+        FieldType.F64 => BinaryPrimitives.ReadDoubleLittleEndian(ReadCachedBytes(addr, 8, hintBase)),
         _ => throw new NotSupportedException($"{type} is not numeric."),
     };
 

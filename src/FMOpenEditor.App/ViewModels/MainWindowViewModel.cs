@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 using FMOpenEditor.App.Services;
 using FMOpenEditor.Core.Data;
 using FMOpenEditor.Core.Definitions;
+using FMOpenEditor.Core.Diagnostics;
 using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Graphics;
 using FMOpenEditor.Core.Memory;
@@ -19,6 +20,7 @@ public sealed record NavItem(string Title, string Icon, Func<object> CreatePage,
 public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private readonly DispatcherTimer _watchTimer;
+    private int _watchTickRunning;
     private bool _staleShown;
     private readonly Dictionary<NavItem, object> _pages = [];
     private IMemoryAccess? _liveMemory;
@@ -83,37 +85,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Definitions = DefinitionLibrary.LoadFolder(Path.Combine(baseDir, "definitions"));
 
         _watchTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        _watchTimer.Tick += (_, _) =>
-        {
-            if (Session is not { } s) return;
-            // A save loaded or the game back at its menu: everything read is gone. Write nothing.
-            if (s.Database is LiveDatabase live && live.CheckStale())
-            {
-                if (!_staleShown)
-                {
-                    _staleShown = true;
-                    Status = "The game loaded another save or went back to its menu. Press Refresh to read it again; " +
-                             "nothing is written until then.";
-                }
-                return;
-            }
-            _staleShown = false;
-            s.Watcher.Tick();
-            var done = s.Transfers.Tick();
-            var dropped = s.Transfers.TakeDropped();
-            if (dropped.Count > 0)
-            {
-                var who = string.Join(", ", dropped.Select(d => s.NameOf(EntityKind.Player, d.Request.Player.Id)));
-                Status = $"Scheduled transfer cancelled: {who} had already moved club in the game.";
-            }
-            else if (done > 0)
-            {
-                Status = done == 1 ? "A scheduled transfer went through." : $"{done} scheduled transfers went through.";
-            }
-        };
+        _watchTimer.Tick += async (_, _) => await RunWatchTickAsync();
         _watchTimer.Start();
 
-        Settings = new SettingsViewModel(StartGraphics, OnCurrencyChanged);
+        Settings = new SettingsViewModel(StartGraphics, OnCurrencyChanged, CopyDiagnostics);
         ImageService.Instance.Changed += OnGraphicsChanged;
         IsNight = AppServices.IsNight;
         if (Avalonia.Application.Current is { } app)
@@ -251,8 +226,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 var m = new ProcessMemory(game.ProcessId);
                 try
                 {
-                    return (m, new LiveDatabase(m, def, game.ModuleBase, game.ModuleSize,
-                        $"FM {def.Version} · live (build {game.ModuleVersion})", owner: m));
+                    var live = new LiveDatabase(m, def, game.ModuleBase, game.ModuleSize,
+                        $"FM {def.Version} · live (build {game.ModuleVersion})", owner: m);
+                    if (!DefinitionLibrary.IsExactMatch(def, game.ModuleVersion))
+                    {
+                        live.SetReadOnly($"FM build {game.ModuleVersion} is not verified for definition {def.Version}; opened in read-only mode to protect your save.");
+                    }
+                    live.VerifySanity();
+                    return (m, live);
                 }
                 catch
                 {
@@ -273,12 +254,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             var info = $"{game.ProcessName}.exe (pid {game.ProcessId}) · {def.Module} at 0x{game.ModuleBase:X}, {game.ModuleSize / 1048576} MB";
             Open(db, memory, info, game.ModuleBase, game.ModuleSize);
-            ConnectMessage = db.GetAll(EntityKind.Player).Count == 0
-                ? "Attached, but no players were found: this game version isn't mapped yet. The Research tools are ready for mapping it."
-                : null;
+            if (db.GetAll(EntityKind.Player).Count == 0)
+            {
+                ConnectMessage = "Attached, but no players were found: this game version isn't mapped yet. The Research tools are ready for mapping it.";
+            }
+            else if (db.IsReadOnly)
+            {
+                ConnectMessage = db.ReadOnlyReason;
+                Status = db.ReadOnlyReason ?? "Opened in read-only mode.";
+            }
+            else
+            {
+                ConnectMessage = null;
+            }
         }
         catch (Exception ex)
         {
+            DiagnosticLog.Error("ConnectGame", ex);
             ConnectMessage = $"Couldn't attach to the game: {ex.Message}";
         }
         finally
@@ -296,6 +288,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _liveModuleSize = moduleSize;
         var session = new EditorSession(db) { AutoSave = AutoSave };
         session.Changes.Changed += UpdatePending;
+        if (db.IsLive)
+        {
+            SessionStateStore.Load(SessionStateStore.DefaultPath).RestoreInto(session);
+            void SaveSessionState() => SessionStateStore.Capture(session).Save(SessionStateStore.DefaultPath);
+            session.Watcher.Changed += SaveSessionState;
+            session.Transfers.Changed += SaveSessionState;
+        }
         Session = session;
         if (db.IsLive) _ = session.WarmUpAsync();
         _relations = new RelationIndex(session);
@@ -502,10 +501,97 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    [RelayCommand]
-    private void Refresh()
+    private async Task RunWatchTickAsync()
     {
-        Session?.Refresh();
+        if (Session is not { } s) return;
+        if (Interlocked.Exchange(ref _watchTickRunning, 1) != 0) return;
+        try
+        {
+            var (isStale, done, dropped) = s.Database.IsLive
+                ? await Task.Run(() => ExecuteWatchTick(s))
+                : ExecuteWatchTick(s);
+
+            if (isStale)
+            {
+                if (!_staleShown)
+                {
+                    _staleShown = true;
+                    Status = "The game loaded another save or went back to its menu. Press Refresh to read it again; " +
+                             "nothing is written until then.";
+                }
+                return;
+            }
+            _staleShown = false;
+            if (dropped.Count > 0)
+            {
+                var who = string.Join(", ", dropped.Select(d => s.NameOf(EntityKind.Player, d.Request.Player.Id)));
+                Status = $"Scheduled transfer cancelled: {who} had already moved club in the game.";
+            }
+            else if (done > 0)
+            {
+                Status = done == 1 ? "A scheduled transfer went through." : $"{done} scheduled transfers went through.";
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Error("WatchTick", ex);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _watchTickRunning, 0);
+        }
+    }
+
+    private static (bool IsStale, int Done, IReadOnlyList<ScheduledTransfer> Dropped) ExecuteWatchTick(EditorSession s)
+    {
+        if (s.Database is LiveDatabase live && live.CheckStale())
+            return (true, 0, []);
+        s.CheckDateChanged();
+        s.Watcher.Tick();
+        var done = s.Transfers.Tick();
+        var dropped = s.Transfers.TakeDropped();
+        return (false, done, dropped);
+    }
+
+    /// <summary>Builds a full diagnostic report for the current session and recent log events.</summary>
+    public string BuildDiagnosticsReport() =>
+        DiagnosticLog.BuildReport(Session, AppVersion, _liveModuleInfo);
+
+    [RelayCommand]
+    private async Task CopyDiagnostics()
+    {
+        var report = BuildDiagnosticsReport();
+        if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime { MainWindow.Clipboard: { } clipboard })
+        {
+            await clipboard.SetTextAsync(report);
+            Status = "Copied diagnostics report to clipboard.";
+        }
+        else
+        {
+            Status = $"Diagnostics written to {DiagnosticLog.DefaultLogPath}.";
+        }
+    }
+
+    [RelayCommand]
+    private async Task Refresh()
+    {
+        if (Session is not { } session) return;
+        if (session.Database.IsLive)
+        {
+            IsBusy = true;
+            try
+            {
+                await session.RefreshAsync();
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+        else
+        {
+            session.Refresh();
+        }
         foreach (var p in _pages.Values.OfType<BrowserViewModel>()) p.SearchCommand.Execute(null);
         Status = "Re-read the game data.";
     }

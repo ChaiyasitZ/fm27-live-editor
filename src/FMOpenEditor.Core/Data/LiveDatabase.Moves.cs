@@ -13,7 +13,6 @@ namespace FMOpenEditor.Core.Data;
 public sealed partial class LiveDatabase
 {
     private nint _selectionVtable;
-    private List<nint> _selections = [];
     private nint _contractVtable;
 
     private static nint Off(string text) => (nint)GameDefinition.ParseOffset(text);
@@ -29,9 +28,10 @@ public sealed partial class LiveDatabase
     private List<nint> PlanSelectionClears(nint person, IEnumerable<nint> oldTeams, string squadList)
     {
         var plan = new List<nint>();
-        if (_def.Selections is not { } sel || _selections.Count == 0) return plan;
+        var snap = _snapshot;
+        if (_def.Selections is not { } sel || snap.Selections.Count == 0) return plan;
         var personId = Off(sel.PersonId);
-        var offset = _objectOffset.GetValueOrDefault(person);
+        var offset = snap.ObjectOffset.GetValueOrDefault(person);
         var id = _memory.ReadUInt32(person + personId);
 
         var clubIds = new HashSet<uint>();
@@ -41,7 +41,7 @@ public sealed partial class LiveDatabase
         if (clubIds.Count == 0) return plan;
 
         var slotsAt = Off(sel.Slots);
-        foreach (var s in _selections)
+        foreach (var s in snap.Selections)
         {
             if (!TryReadPointer(s, out var vt) || vt != _selectionVtable) continue;
             if (!SoundList(s + Off(sel.List))) continue;
@@ -81,7 +81,7 @@ public sealed partial class LiveDatabase
     }
 
     /// <summary>How many selection objects the last refresh found (for diagnostics and tests).</summary>
-    public int SelectionCount => _selections.Count;
+    public int SelectionCount => _snapshot.Selections.Count;
 
     // ---- the contract pool ----
 
@@ -203,7 +203,7 @@ public sealed partial class LiveDatabase
     private nint? PickTemplate(nint person, nint team, string squadList, string contractAt)
     {
         var def = _def.ContractPool!;
-        var offset = _objectOffset.GetValueOrDefault(person);
+        var offset = _snapshot.ObjectOffset.GetValueOrDefault(person);
         var player = FieldsFor(EntityKind.Player);
         int Ability(nint p) => player?.GetValueOrDefault("CurrentAbility") is { IsMapped: true } f ? (int)ReadRaw(p, f) : 0;
         bool Keeper(nint p) => player?.GetValueOrDefault("Pos.GK") is { IsMapped: true } f && ReadRaw(p, f) >= 15;
@@ -235,7 +235,9 @@ public sealed partial class LiveDatabase
 
     public string? WriteProblem(Entity entity, string key, object? value)
     {
+        if (IsReadOnly) return ReadOnlyReason ?? "This save is opened in read-only mode.";
         if (IsStale) return new StaleDataException().Message;
+        if (!IsEntityIdentityValid(entity)) return new StaleEntityException(entity).Message;
         if (Field(entity.Kind, key) is not { StoreAt: { } storeAt } || value is null) return null;
         try
         {
@@ -248,7 +250,18 @@ public sealed partial class LiveDatabase
     internal void UseMoveClasses(nint selectionVtable, IEnumerable<nint> selections, nint contractVtable)
     {
         _selectionVtable = selectionVtable;
-        _selections = selections.ToList();
+        var s = _snapshot;
+        _snapshot = new DatabaseSnapshot
+        {
+            Entities = s.Entities,
+            ById = s.ById,
+            ByAddress = s.ByAddress,
+            ObjectOffset = s.ObjectOffset,
+            ExpectedVtable = s.ExpectedVtable,
+            PersonByObjectStart = s.PersonByObjectStart,
+            HumanManagers = s.HumanManagers,
+            Selections = selections.ToList(),
+        };
         _contractVtable = contractVtable;
     }
 }

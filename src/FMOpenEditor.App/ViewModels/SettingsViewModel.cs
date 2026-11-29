@@ -21,6 +21,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly AppSettings _settings = AppServices.Settings;
     private readonly Action _picturesChanged;
     private readonly Action? _currencyChanged;
+    private readonly Func<Task>? _copyDiagnostics;
     private IReadOnlyList<CurrencyOption> _allCurrencies = [];
     private bool _syncingCurrency;
 
@@ -49,10 +50,12 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     /// <param name="picturesChanged">Called when pictures need re-indexing (toggle or folder change).</param>
     /// <param name="currencyChanged">Called when amounts on screen need showing in another currency.</param>
-    public SettingsViewModel(Action picturesChanged, Action? currencyChanged = null)
+    /// <param name="copyDiagnostics">Called when the user clicks Copy diagnostics.</param>
+    public SettingsViewModel(Action picturesChanged, Action? currencyChanged = null, Func<Task>? copyDiagnostics = null)
     {
         _picturesChanged = picturesChanged;
         _currencyChanged = currencyChanged;
+        _copyDiagnostics = copyDiagnostics;
         UseCurrencies([]);
         _themeIndex = (int)_settings.Theme;
         _showPictures = _settings.ShowPictures;
@@ -179,6 +182,12 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand] private void UseDetectedFolder() => GraphicsFolder = null;
 
     [RelayCommand] private void Rescan() => _picturesChanged();
+
+    [RelayCommand]
+    private async Task CopyDiagnostics()
+    {
+        if (_copyDiagnostics is not null) await _copyDiagnostics();
+    }
 
     private void Describe()
     {

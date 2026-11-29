@@ -34,3 +34,10 @@ public sealed class UndoRefusedException(int changed)
 public sealed class StaleDataException()
     : InvalidOperationException("The game has loaded another save or gone back to its menu since the editor read it. " +
                                 "Reload the data before editing; nothing was written.");
+
+/// <summary>Thrown when a single record's memory address no longer holds the expected vtable or entity ID (freed or reused by the game).</summary>
+public sealed class StaleEntityException(Model.Entity entity)
+    : InvalidOperationException($"Record {entity.Kind} #{entity.Id} at 0x{entity.Address:X} is no longer valid in game memory (it was freed or moved). Press Refresh to re-read the save.")
+{
+    public Model.Entity Entity { get; } = entity;
+}
