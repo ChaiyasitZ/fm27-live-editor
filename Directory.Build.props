@@ -4,7 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <Version>1.2.2</Version>
+    <Version>1.2.3</Version>
     <Authors>FM OpenEditor contributors</Authors>
     <Product>FM OpenEditor</Product>
     <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>

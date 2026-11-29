@@ -1247,6 +1247,34 @@
         "maxLength": 64,
         "verified": false
       },
+      "Finance.TransferIncome": {
+        "offset": null,
+        "type": "i64",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Finance.TransferIncomeThisMonth": {
+        "offset": null,
+        "type": "i64",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Finance.TransferExpenditure": {
+        "offset": null,
+        "type": "i64",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Finance.TransferExpenditureThisMonth": {
+        "offset": null,
+        "type": "i64",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
       "Finance.TicketPrice": {
         "offset": null,
         "type": "i64",

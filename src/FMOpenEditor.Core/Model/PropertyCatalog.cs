@@ -344,6 +344,10 @@ public static class PropertyCatalog
         Money("Finance.TransferBudget", "Transfer budget", "Finances"),
         Money("Finance.WageBudget", "Wage budget (per week)", "Finances"),
         Money("Finance.MaxWage", "Maximum wage (per week)", "Finances"),
+        Money("Finance.TransferIncome", "Players sold income (season)", "Finances"),
+        Money("Finance.TransferIncomeThisMonth", "Players sold income (this month)", "Finances"),
+        Money("Finance.TransferExpenditure", "Transfer expenditure (season)", "Finances"),
+        Money("Finance.TransferExpenditureThisMonth", "Transfer expenditure (this month)", "Finances"),
         Money("Finance.TicketPrice", "Ticket price", "Finances"),
         Money("Finance.SeasonTicketPrice", "Season ticket price", "Finances"),
 

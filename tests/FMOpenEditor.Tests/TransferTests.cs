@@ -118,8 +118,12 @@ public class TransferTests
         Assert.Equal(expiry, s.Read(player, "Contract.Expiry"));
         Assert.Equal(buyerBalance - 20_000_000, Money(s, to, "Finance.Balance"));
         Assert.Equal(30_000_000L, Money(s, to, "Finance.TransferBudget"));
+        Assert.Equal(20_000_000L, Money(s, to, "Finance.TransferExpenditure"));
+        Assert.Equal(20_000_000L, Money(s, to, "Finance.TransferExpenditureThisMonth"));
         Assert.Equal(sellerBalance + 20_000_000, Money(s, from, "Finance.Balance"));
         Assert.Equal(30_000_000L, Money(s, from, "Finance.TransferBudget"));
+        Assert.Equal(20_000_000L, Money(s, from, "Finance.TransferIncome"));
+        Assert.Equal(20_000_000L, Money(s, from, "Finance.TransferIncomeThisMonth"));
         // Staged like any other edit: nothing reaches the game until Save.
         Assert.Equal(from.Id, s.Database.Read(player, "Contract.Club"));
     }
