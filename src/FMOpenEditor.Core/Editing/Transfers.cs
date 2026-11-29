@@ -241,7 +241,11 @@ public sealed class TransferService(EditorSession session)
         if (!r.MoveMoney || r.Fee <= 0) return;
         AddMoney(r.ToClub, "Finance.Balance", -r.Fee, write);
         AddMoney(r.ToClub, "Finance.TransferBudget", -r.Fee, write, floor: 0);
-        if (from is not null) AddMoney(from, "Finance.Balance", r.Fee, write);
+        if (from is not null)
+        {
+            AddMoney(from, "Finance.Balance", r.Fee, write);
+            AddMoney(from, "Finance.TransferBudget", r.Fee, write);
+        }
     }
 
     private bool Can(Entity e, string key) => session.CanEdit(e.Kind, key);

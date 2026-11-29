@@ -100,6 +100,7 @@ public class TransferTests
         using var s = new EditorSession(new DemoDatabase());
         var (player, from, to) = Pick(s);
         s.Set(to, "Finance.TransferBudget", 50_000_000L);
+        s.Set(from, "Finance.TransferBudget", 10_000_000L);
         var buyerBalance = Money(s, to, "Finance.Balance");
         var sellerBalance = Money(s, from, "Finance.Balance");
         var expiry = s.GameDate.AddYears(4);
@@ -118,6 +119,7 @@ public class TransferTests
         Assert.Equal(buyerBalance - 20_000_000, Money(s, to, "Finance.Balance"));
         Assert.Equal(30_000_000L, Money(s, to, "Finance.TransferBudget"));
         Assert.Equal(sellerBalance + 20_000_000, Money(s, from, "Finance.Balance"));
+        Assert.Equal(30_000_000L, Money(s, from, "Finance.TransferBudget"));
         // Staged like any other edit: nothing reaches the game until Save.
         Assert.Equal(from.Id, s.Database.Read(player, "Contract.Club"));
     }

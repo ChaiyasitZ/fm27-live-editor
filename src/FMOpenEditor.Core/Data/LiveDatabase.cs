@@ -690,7 +690,13 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
                 break;
             }
             default:
-                WriteNumber(addr, field, value is null ? 0 : Values.ToDouble(value) * field.Scale);
+                var scaled = value is null ? 0 : Values.ToDouble(value) * field.Scale;
+                WriteNumber(addr, field, scaled);
+                foreach (var also in field.AlsoStoreAt ?? [])
+                {
+                    if (Locate(entity.Address, also) is { } alsoAddr)
+                        WriteNumber(alsoAddr, field, scaled);
+                }
                 break;
         }
     }

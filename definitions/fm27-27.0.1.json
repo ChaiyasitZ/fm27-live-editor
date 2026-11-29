@@ -2398,9 +2398,23 @@
         "type": "i32",
         "scale": 1,
         "maxLength": 64,
-        "verified": false,
+        "verified": true,
         "path": [
           "0x150"
+        ],
+        "alsoStoreAt": [
+          {
+            "path": [
+              "0x150"
+            ],
+            "offset": "0x7C8"
+          },
+          {
+            "path": [
+              "0x150"
+            ],
+            "offset": "0x7D4"
+          }
         ]
       },
       "Finance.WageBudget": {
@@ -2408,9 +2422,17 @@
         "type": "i32",
         "scale": 1,
         "maxLength": 64,
-        "verified": false,
+        "verified": true,
         "path": [
           "0x150"
+        ],
+        "alsoStoreAt": [
+          {
+            "path": [
+              "0x150"
+            ],
+            "offset": "0x834"
+          }
         ]
       },
       "Finance.MaxWage": {
