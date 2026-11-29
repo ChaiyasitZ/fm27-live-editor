@@ -20,6 +20,7 @@ public sealed class EditorSession : IDisposable
     private CancellationTokenSource? _warmUpCts;
     private Task? _warmUpTask;
     private DateOnly? _lastKnownGameDate;
+    private readonly object _dateGate = new();
 
     /// <summary>Version token for cached names of <paramref name="kind"/>; increments when any name of that kind changes.</summary>
     public int NameVersionOf(EntityKind kind) => (_refreshGeneration << 16) ^ _nameVersions.GetValueOrDefault(kind);
@@ -71,13 +72,16 @@ public sealed class EditorSession : IDisposable
     public bool CheckDateChanged()
     {
         var current = Database.GameDate;
-        if (_lastKnownGameDate is null)
+        lock (_dateGate)
         {
+            if (_lastKnownGameDate is null)
+            {
+                _lastKnownGameDate = current;
+                return false;
+            }
+            if (current == _lastKnownGameDate.Value) return false;
             _lastKnownGameDate = current;
-            return false;
         }
-        if (current == _lastKnownGameDate.Value) return false;
-        _lastKnownGameDate = current;
         _sortValues.Clear();
         return true;
     }
@@ -176,7 +180,6 @@ public sealed class EditorSession : IDisposable
     /// </summary>
     public object? SortValueOf(Entity entity, string key)
     {
-        CheckDateChanged();
         if (_sortValues.TryGetValue((entity, key), out var cached)) return cached;
         var def = PropertyCatalog.Get(entity.Kind, key);
         var v = TryRead(entity, key);
@@ -358,7 +361,7 @@ public sealed class EditorSession : IDisposable
         _warmUpCts?.Cancel();
         if (_warmUpTask is { } task)
         {
-            try { await task.ConfigureAwait(false); }
+            try { await task; }
             catch (Exception) { }
         }
         if (Database.IsLive) await Task.Run(() => Database.Refresh());
@@ -369,18 +372,24 @@ public sealed class EditorSession : IDisposable
     private void ResetCachesAfterRefresh()
     {
         _refreshGeneration++;
-        _lastKnownGameDate = Database.GameDate;
+        lock (_dateGate) _lastKnownGameDate = Database.GameDate;
         _names.Clear();
         _displayNames.Clear();
         _ability.Reset();
         _searchNames.Clear();
         _sortValues.Clear();
         _nameVersions.Clear();
+        var watchesRebound = Watcher.Rebind(Database);
+        var changesRebound = Changes.Rebind(Database);
+        var transfersRebound = Transfers.Rebind(Database);
+        if (watchesRebound) Watcher.NotifyChanged();
+        if (transfersRebound) Transfers.NotifyChanged();
+        if (changesRebound) ValuesChanged?.Invoke();
         ValuesChanged?.Invoke();
         if (Database.IsLive) _ = WarmUpAsync();
     }
 
-    internal void RaiseValuesChanged()
+    public void RaiseValuesChanged()
     {
         _sortValues.Clear();
         ValuesChanged?.Invoke();

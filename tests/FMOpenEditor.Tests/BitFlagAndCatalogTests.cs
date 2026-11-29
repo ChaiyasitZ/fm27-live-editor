@@ -551,4 +551,138 @@ public class BitFlagAndCatalogTests
             if (File.Exists(tempRecipeFile)) File.Delete(tempRecipeFile);
         }
     }
+
+    [Fact]
+    public async Task Background_tick_defers_events_and_refresh_rebinds_watches_changes_and_transfers_to_new_addresses()
+    {
+        var m = new FakeMemory().Map(Module, 0x1000, writable: false).Map(Heap, 0x4000);
+        nint playerOld = Heap + 0x200, playerNew = Heap + 0x900;
+        nint clubOld = Heap + 0x400, clubNew = Heap + 0xB00;
+
+        m.I64(Module + 0x800, Heap);
+        m.I64(Heap, Heap + 0x80);
+        m.I32(Heap + 8, 1);
+        m.I64(Heap + 0x80, playerOld);
+
+        m.I64(Module + 0x810, Heap + 0x40);
+        m.I64(Heap + 0x40, Heap + 0xA0);
+        m.I32(Heap + 0x48, 1);
+        m.I64(Heap + 0xA0, clubOld);
+
+        m.I64(playerOld, Module + 0x300);
+        m.I32(playerOld + 0xC, 101);
+        m.Bytes(playerOld + 0x20, 75); // Pace = 15
+        m.Bytes(playerOld + 0x21, 10); // Morale = 10
+
+        m.I64(clubOld, Module + 0x310);
+        m.I32(clubOld + 0xC, 500);
+
+        var def = new GameDefinition
+        {
+            Roots =
+            {
+                ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] },
+                ["Clubs"] = new RootDef { ModuleOffset = "0x810", Deref = ["0x0"] },
+            },
+            Collections =
+            {
+                ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+                ["Club"] = new CollectionDef { Root = "Clubs", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+            },
+            Structs =
+            {
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["Attr.Pace"] = new FieldDef { Offset = "0x20", Type = FieldType.U8, Scale = 5 },
+                    ["Morale"] = new FieldDef { Offset = "0x21", Type = FieldType.U8, Scale = 1 },
+                    ["Contract.Club"] = new FieldDef { Offset = "0x30", Type = FieldType.EntityPtr },
+                },
+                ["Club"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(m, def, Module, 0x1000, "test");
+        using var session = new EditorSession(db);
+        var pOld = Assert.Single(session.GetAll(EntityKind.Player));
+        var cOld = Assert.Single(session.GetAll(EntityKind.Club));
+
+        session.Watcher.Watch(pOld, "Attr.Pace", WatchMode.Freeze);
+        session.Set(pOld, "Morale", 18);
+        var futureDate = session.GameDate.AddDays(10);
+        session.Transfers.RestoreScheduled(new ScheduledTransfer(new TransferRequest(pOld, cOld) { Date = futureDate }, futureDate, null));
+
+        // 1. Background tick with raiseEvents: false does not fire events on the background thread.
+        m.Bytes(playerOld + 0x20, 50);
+        var valuesChangedFiredOnBg = false;
+        void OnValuesChanged() => valuesChangedFiredOnBg = true;
+        session.ValuesChanged += OnValuesChanged;
+        var restored = await Task.Run(() => session.Watcher.Tick(raiseEvents: false, out _));
+        session.ValuesChanged -= OnValuesChanged;
+        Assert.Equal(1, restored);
+        Assert.False(valuesChangedFiredOnBg);
+        Assert.Equal(75, m.ReadByte(playerOld + 0x20));
+
+        // 2. Simulate the game reallocating both player #101 and club #500 to new addresses and freeing the old ones.
+        m.I64(playerNew, Module + 0x300);
+        m.I32(playerNew + 0xC, 101);
+        m.Bytes(playerNew + 0x20, 60); // Pace dropped to 12 at new address
+        m.Bytes(playerNew + 0x21, 10);
+        m.I32(playerOld + 0xC, 0); // old address freed
+
+        m.I64(clubNew, Module + 0x310);
+        m.I32(clubNew + 0xC, 500);
+        m.I32(clubOld + 0xC, 0);
+
+        m.I64(Heap + 0x80, playerNew);
+        m.I64(Heap + 0xA0, clubNew);
+
+        // Refresh rebinds watches, pending changes, and scheduled transfers to playerNew and clubNew!
+        session.Refresh();
+        var pNew = Assert.Single(session.GetAll(EntityKind.Player));
+        var cNew = Assert.Single(session.GetAll(EntityKind.Club));
+        Assert.Equal(playerNew, pNew.Address);
+        Assert.Equal(clubNew, cNew.Address);
+
+        Assert.True(session.Watcher.IsWatched(pNew));
+        Assert.Equal(18, session.Read(pNew, "Morale"));
+        Assert.Equal(cNew, session.Transfers.ScheduledFor(pNew)?.Request.ToClub);
+
+        // Watcher and Save now write to playerNew (not playerOld) without StaleEntityException!
+        Assert.Equal(1, session.Watcher.Tick());
+        Assert.Equal(75, m.ReadByte(playerNew + 0x20));
+        Assert.Empty(session.Save());
+        Assert.Equal(18, m.ReadByte(playerNew + 0x21));
+    }
+
+    [Fact]
+    public void Session_state_isolates_different_saves_and_merges_unresolved_entries()
+    {
+        using var careerA = new EditorSession(new DemoDatabase(seed: 27));
+        using var careerB = new EditorSession(new DemoDatabase(seed: 99));
+
+        // Different saves produce distinct save keys.
+        var keyA = SessionStateStore.GetSaveKey(careerA);
+        var keyB = SessionStateStore.GetSaveKey(careerB);
+        Assert.NotEqual(keyA, keyB);
+
+        var playerA = careerA.GetAll(EntityKind.Player)[0];
+        careerA.Watcher.Watch(playerA, "Attr.Pace", WatchMode.Freeze);
+        var storeA = SessionStateStore.Capture(careerA);
+        // Also add an unresolved watch for an entity ID (999999) not currently in careerA.
+        storeA.Watches.Add(new SavedWatchEntry { Kind = EntityKind.Player, EntityId = 999999, Key = "Attr.Pace", Mode = WatchMode.Freeze, Value = "15" });
+
+        // Career B rejects Career A's state when enforceSaveKey is true and reports 0 matches.
+        Assert.Equal((0, 0), storeA.CountMatches(careerB));
+        Assert.Equal((0, 0), storeA.RestoreInto(careerB, enforceSaveKey: true));
+        Assert.Empty(careerB.Watcher.Watches);
+
+        // Merging preserves the unresolved entry (999999) while updating active watches for Career A.
+        var merged = SessionStateStore.Capture(careerA, mergeUnresolvedFrom: storeA);
+        Assert.Contains(merged.Watches, w => w.EntityId == playerA.Id);
+        Assert.Contains(merged.Watches, w => w.EntityId == 999999);
+    }
 }

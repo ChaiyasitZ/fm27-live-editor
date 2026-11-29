@@ -44,6 +44,7 @@ public static class SearchEngine
 
     public static List<Entity> Run(EditorSession session, SearchQuery query, CancellationToken ct = default)
     {
+        session.CheckDateChanged();
         var text = Normalize(query.Text);
         var filters = query.Filters
             .Select(f => (Filter: f, Def: PropertyCatalog.Get(query.Kind, f.Property)))

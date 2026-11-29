@@ -22,6 +22,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly DispatcherTimer _watchTimer;
     private int _watchTickRunning;
     private bool _staleShown;
+    private string? _sessionStatePath;
+    private SessionStateStore? _pendingSavedState;
+    private bool _sessionStateSyncEnabled;
     private readonly Dictionary<NavItem, object> _pages = [];
     private IMemoryAccess? _liveMemory;
     private string? _liveModuleInfo;
@@ -61,6 +64,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private bool _isIndexingGraphics;
     [ObservableProperty] private string? _graphicsStatus;
+    [ObservableProperty] private bool _hasRestorableState;
+    [ObservableProperty] private string? _restorableStatePrompt;
 
     private string? _edition;
 
@@ -290,8 +295,26 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         session.Changes.Changed += UpdatePending;
         if (db.IsLive)
         {
-            SessionStateStore.Load(SessionStateStore.DefaultPath).RestoreInto(session);
-            void SaveSessionState() => SessionStateStore.Capture(session).Save(SessionStateStore.DefaultPath);
+            _sessionStatePath = SessionStateStore.PathForSave(session);
+            _pendingSavedState = SessionStateStore.Load(_sessionStatePath);
+            var (matchingWatches, matchingTransfers) = _pendingSavedState.CountMatches(session);
+            if (matchingWatches > 0 || matchingTransfers > 0)
+            {
+                HasRestorableState = true;
+                RestorableStatePrompt = $"Restore {matchingWatches} watch(es) and {matchingTransfers} scheduled transfer(s) from your last session on this save?";
+                _sessionStateSyncEnabled = false;
+            }
+            else
+            {
+                HasRestorableState = false;
+                RestorableStatePrompt = null;
+                _sessionStateSyncEnabled = true;
+            }
+            void SaveSessionState()
+            {
+                if (!_sessionStateSyncEnabled || _sessionStatePath is null) return;
+                SessionStateStore.Capture(session, _pendingSavedState).Save(_sessionStatePath);
+            }
             session.Watcher.Changed += SaveSessionState;
             session.Transfers.Changed += SaveSessionState;
         }
@@ -501,13 +524,38 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    [RelayCommand]
+    private void RestoreSavedState()
+    {
+        if (Session is not { } s || _pendingSavedState is null) return;
+        HasRestorableState = false;
+        RestorableStatePrompt = null;
+        var (w, t) = _pendingSavedState.RestoreInto(s, enforceSaveKey: true);
+        _sessionStateSyncEnabled = true;
+        if (_sessionStatePath is not null)
+            SessionStateStore.Capture(s, _pendingSavedState).Save(_sessionStatePath);
+        Status = $"Restored {w} watch(es) and {t} scheduled transfer(s) for this save.";
+    }
+
+    [RelayCommand]
+    private void DismissSavedState()
+    {
+        HasRestorableState = false;
+        RestorableStatePrompt = null;
+        _pendingSavedState = null;
+        _sessionStateSyncEnabled = true;
+        if (Session is { } s && _sessionStatePath is not null)
+            SessionStateStore.Capture(s).Save(_sessionStatePath);
+        Status = "Previous watch list dismissed for this save.";
+    }
+
     private async Task RunWatchTickAsync()
     {
         if (Session is not { } s) return;
         if (Interlocked.Exchange(ref _watchTickRunning, 1) != 0) return;
         try
         {
-            var (isStale, done, dropped) = s.Database.IsLive
+            var (isStale, restored, done, dropped, watchesChanged, transfersChanged) = s.Database.IsLive
                 ? await Task.Run(() => ExecuteWatchTick(s))
                 : ExecuteWatchTick(s);
 
@@ -522,6 +570,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 return;
             }
             _staleShown = false;
+
+            // Fire all events on the UI thread after background memory I/O completes.
+            if (watchesChanged) s.Watcher.NotifyChanged();
+            if (transfersChanged) s.Transfers.NotifyChanged();
+            if (restored > 0 || done > 0) s.RaiseValuesChanged();
+
             if (dropped.Count > 0)
             {
                 var who = string.Join(", ", dropped.Select(d => s.NameOf(EntityKind.Player, d.Request.Player.Id)));
@@ -542,15 +596,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static (bool IsStale, int Done, IReadOnlyList<ScheduledTransfer> Dropped) ExecuteWatchTick(EditorSession s)
+    private static (bool IsStale, int Restored, int Done, IReadOnlyList<ScheduledTransfer> Dropped, bool WatchesChanged, bool TransfersChanged) ExecuteWatchTick(EditorSession s)
     {
         if (s.Database is LiveDatabase live && live.CheckStale())
-            return (true, 0, []);
+            return (true, 0, 0, [], false, false);
         s.CheckDateChanged();
-        s.Watcher.Tick();
-        var done = s.Transfers.Tick();
+        var restored = s.Watcher.Tick(raiseEvents: false, out var watchesChanged);
+        var done = s.Transfers.Tick(raiseEvents: false, out var transfersChanged);
         var dropped = s.Transfers.TakeDropped();
-        return (false, done, dropped);
+        return (false, restored, done, dropped, watchesChanged, transfersChanged);
     }
 
     /// <summary>Builds a full diagnostic report for the current session and recent log events.</summary>

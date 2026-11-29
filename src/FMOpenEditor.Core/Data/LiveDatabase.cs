@@ -94,14 +94,14 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
 
     private bool UseBlockCache => _batchReadDepth > 0 || _memory is ProcessMemory;
 
-    private byte[] ReadCachedBytes(nint address, int count, nint hintBase = 0)
+    private bool TryGetCachedSpan(nint address, int count, nint hintBase, out ReadOnlySpan<byte> span)
     {
         if (UseBlockCache && count is > 0 and <= 64)
         {
             var now = Environment.TickCount64;
             var gen = Volatile.Read(ref _writeGeneration);
-            if (TryReadFromSlot(ref _tlsBlock0, address, count, gen, now, out var hit0)) return hit0;
-            if (TryReadFromSlot(ref _tlsBlock1, address, count, gen, now, out var hit1)) return hit1;
+            if (TrySpanFromSlot(ref _tlsBlock0, address, count, gen, now, out span)) return true;
+            if (TrySpanFromSlot(ref _tlsBlock1, address, count, gen, now, out span)) return true;
 
             // Populate a 0x400-byte window around hintBase (or a 0x200-byte window around address).
             var blockStart = hintBase != 0 && address >= hintBase - 0x200 && address + count <= hintBase + 0x200
@@ -124,17 +124,44 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
                         TickMs = now,
                         Buffer = buf,
                     };
-                    var slice = new byte[count];
-                    Buffer.BlockCopy(buf, (int)(address - blockStart), slice, 0, count);
-                    return slice;
+                    span = buf.AsSpan((int)(address - blockStart), count);
+                    return true;
                 }
             }
         }
-        Interlocked.Increment(ref _physicalReadCount);
-        return _memory.ReadBytes(address, count);
+        span = default;
+        return false;
     }
 
-    private bool TryReadFromSlot(ref BlockCacheSlot slot, nint address, int count, int gen, long now, out byte[] result)
+    private void ReadSpan(nint address, Span<byte> dest, nint hintBase = 0)
+    {
+        if (TryGetCachedSpan(address, dest.Length, hintBase, out var cached))
+        {
+            cached.CopyTo(dest);
+            return;
+        }
+        Interlocked.Increment(ref _physicalReadCount);
+        if (!_memory.Read(address, dest)) throw new MemoryAccessException(address, dest.Length);
+    }
+
+    private nint ReadCachedPointer(nint address, nint hintBase = 0)
+    {
+        if (TryGetCachedSpan(address, 8, hintBase, out var cached))
+            return (nint)BinaryPrimitives.ReadInt64LittleEndian(cached);
+        Span<byte> buf = stackalloc byte[8];
+        ReadSpan(address, buf, hintBase);
+        return (nint)BinaryPrimitives.ReadInt64LittleEndian(buf);
+    }
+
+    private byte ReadCachedByte(nint address, nint hintBase = 0)
+    {
+        if (TryGetCachedSpan(address, 1, hintBase, out var cached)) return cached[0];
+        Span<byte> buf = stackalloc byte[1];
+        ReadSpan(address, buf, hintBase);
+        return buf[0];
+    }
+
+    private bool TrySpanFromSlot(ref BlockCacheSlot slot, nint address, int count, int gen, long now, out ReadOnlySpan<byte> span)
     {
         if (ReferenceEquals(slot.Db, this)
             && slot.WriteGen == gen
@@ -142,11 +169,10 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
             && address >= slot.Start
             && address + count <= slot.Start + slot.Length)
         {
-            result = new byte[count];
-            Buffer.BlockCopy(slot.Buffer, (int)(address - slot.Start), result, 0, count);
+            span = slot.Buffer.AsSpan((int)(address - slot.Start), count);
             return true;
         }
-        result = [];
+        span = default;
         return false;
     }
 
@@ -679,6 +705,7 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         var refKind = prop.RefKind ?? throw new InvalidDataException($"{prop.Key} has no reference kind.");
         if (value is not int id || Find(refKind, id) is not { } target)
             throw new NotSupportedException($"{prop.Label} can't be emptied in a live game; release the player on a free instead.");
+        EnsureEntityIdentity(target);
 
         var next = Follow(target.Address, field.StoreTarget)
                    ?? throw new NotSupportedException($"{prop.Label}: that {refKind.ToString().ToLowerInvariant()} has nothing to link to here.");
@@ -884,7 +911,7 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         var path = field.ParsedPath;
         for (var i = 0; i < path.Length; i++)
         {
-            addr = (nint)BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr + path[i], 8, i == 0 ? recordBase : 0));
+            addr = ReadCachedPointer(addr + path[i], i == 0 ? recordBase : 0);
             if (addr == 0) return null;
         }
         return addr + field.ParsedOffset;
@@ -922,31 +949,32 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         switch (field.Type)
         {
             case FieldType.FmDate:
-                var dateRaw = ReadCachedBytes(addr, 4, hint);
+                Span<byte> dateRaw = stackalloc byte[4];
+                ReadSpan(addr, dateRaw, hint);
                 var day = BinaryPrimitives.ReadUInt16LittleEndian(dateRaw) - _def.DateDayBase;
-                var year = BinaryPrimitives.ReadUInt16LittleEndian(dateRaw.AsSpan(2));
+                var year = BinaryPrimitives.ReadUInt16LittleEndian(dateRaw[2..]);
                 if (year is < 1 or > 9999 || day < 0) return null;
                 if (_def.DateDayBase == 1 && year <= 1900) return null;
                 return new DateOnly(year, 1, 1).AddDays(Math.Min(day, 365));
             case FieldType.FmString:
-                var str = (nint)BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr, 8, hint));
+                var str = ReadCachedPointer(addr, hint);
                 if (str == 0) return null;
                 var length = _memory.ReadInt32(str);
                 if (length <= 0 || length > field.MaxLength * 4) return length == 0 ? "" : null;
                 return Encoding.UTF8.GetString(_memory.ReadBytes(str + 4, length));
             case FieldType.Utf16Ptr:
-                return _memory.ReadString((nint)BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr, 8, hint)), Encoding.Unicode, field.MaxLength);
+                return _memory.ReadString(ReadCachedPointer(addr, hint), Encoding.Unicode, field.MaxLength);
             case FieldType.Utf8Ptr:
-                return _memory.ReadString((nint)BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr, 8, hint)), Encoding.UTF8, field.MaxLength);
+                return _memory.ReadString(ReadCachedPointer(addr, hint), Encoding.UTF8, field.MaxLength);
             case FieldType.Utf16Inline:
                 return _memory.ReadString(addr, Encoding.Unicode, field.MaxLength);
             case FieldType.EntityPtr:
-                var p = (nint)BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr, 8, hint));
+                var p = ReadCachedPointer(addr, hint);
                 return p != 0 && _snapshot.ByAddress.TryGetValue(p, out var e) ? e.Id : null;
         }
 
         if (field.Type == FieldType.Bool && !string.IsNullOrWhiteSpace(field.Mask))
-            return (ReadCachedBytes(addr, 1, hint)[0] & field.ParsedMask) != 0;
+            return (ReadCachedByte(addr, hint) & field.ParsedMask) != 0;
 
         if (field.Values is { Count: > 0 } stored)
         {
@@ -965,19 +993,45 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         };
     }
 
-    private double ReadNumber(nint addr, FieldType type, nint hintBase = 0) => type switch
+    private double ReadNumber(nint addr, FieldType type, nint hintBase = 0)
     {
-        FieldType.U8 or FieldType.Bool => ReadCachedBytes(addr, 1, hintBase)[0],
-        FieldType.I8 => (sbyte)ReadCachedBytes(addr, 1, hintBase)[0],
-        FieldType.U16 => BinaryPrimitives.ReadUInt16LittleEndian(ReadCachedBytes(addr, 2, hintBase)),
-        FieldType.I16 => BinaryPrimitives.ReadInt16LittleEndian(ReadCachedBytes(addr, 2, hintBase)),
-        FieldType.I32 => BinaryPrimitives.ReadInt32LittleEndian(ReadCachedBytes(addr, 4, hintBase)),
-        FieldType.U32 => BinaryPrimitives.ReadUInt32LittleEndian(ReadCachedBytes(addr, 4, hintBase)),
-        FieldType.I64 => BinaryPrimitives.ReadInt64LittleEndian(ReadCachedBytes(addr, 8, hintBase)),
-        FieldType.F32 => BinaryPrimitives.ReadSingleLittleEndian(ReadCachedBytes(addr, 4, hintBase)),
-        FieldType.F64 => BinaryPrimitives.ReadDoubleLittleEndian(ReadCachedBytes(addr, 8, hintBase)),
-        _ => throw new NotSupportedException($"{type} is not numeric."),
-    };
+        if (type is FieldType.U8 or FieldType.Bool) return ReadCachedByte(addr, hintBase);
+        if (type == FieldType.I8) return (sbyte)ReadCachedByte(addr, hintBase);
+        if (TryGetCachedSpan(addr, 8, hintBase, out var span))
+        {
+            return type switch
+            {
+                FieldType.U16 => BinaryPrimitives.ReadUInt16LittleEndian(span),
+                FieldType.I16 => BinaryPrimitives.ReadInt16LittleEndian(span),
+                FieldType.I32 => BinaryPrimitives.ReadInt32LittleEndian(span),
+                FieldType.U32 => BinaryPrimitives.ReadUInt32LittleEndian(span),
+                FieldType.I64 => BinaryPrimitives.ReadInt64LittleEndian(span),
+                FieldType.F32 => BinaryPrimitives.ReadSingleLittleEndian(span),
+                FieldType.F64 => BinaryPrimitives.ReadDoubleLittleEndian(span),
+                _ => throw new NotSupportedException($"{type} is not numeric."),
+            };
+        }
+        Span<byte> buf = stackalloc byte[8];
+        var width = type switch
+        {
+            FieldType.U16 or FieldType.I16 => 2,
+            FieldType.I32 or FieldType.U32 or FieldType.F32 => 4,
+            FieldType.I64 or FieldType.F64 => 8,
+            _ => throw new NotSupportedException($"{type} is not numeric."),
+        };
+        ReadSpan(addr, buf[..width], hintBase);
+        return type switch
+        {
+            FieldType.U16 => BinaryPrimitives.ReadUInt16LittleEndian(buf),
+            FieldType.I16 => BinaryPrimitives.ReadInt16LittleEndian(buf),
+            FieldType.I32 => BinaryPrimitives.ReadInt32LittleEndian(buf),
+            FieldType.U32 => BinaryPrimitives.ReadUInt32LittleEndian(buf),
+            FieldType.I64 => BinaryPrimitives.ReadInt64LittleEndian(buf),
+            FieldType.F32 => BinaryPrimitives.ReadSingleLittleEndian(buf),
+            FieldType.F64 => BinaryPrimitives.ReadDoubleLittleEndian(buf),
+            _ => throw new NotSupportedException($"{type} is not numeric."),
+        };
+    }
 
     private void WriteNumber(nint addr, FieldDef field, double raw)
     {

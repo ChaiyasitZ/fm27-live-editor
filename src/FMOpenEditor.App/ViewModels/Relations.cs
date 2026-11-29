@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Model;
 
@@ -11,7 +12,7 @@ namespace FMOpenEditor.App.ViewModels;
 public sealed class RelationIndex
 {
     private readonly EditorSession _session;
-    private readonly Dictionary<(EntityKind Kind, string Key), ILookup<int, Entity>> _lookups = [];
+    private readonly ConcurrentDictionary<(EntityKind Kind, string Key), ILookup<int, Entity>> _lookups = new();
 
     public RelationIndex(EditorSession session)
     {
@@ -23,14 +24,11 @@ public sealed class RelationIndex
     public IEnumerable<Entity> Find(EntityKind kind, string key, int id)
     {
         if (!_session.IsSupported(kind, key)) return [];
-        if (!_lookups.TryGetValue((kind, key), out var lookup))
-        {
-            lookup = _session.GetAll(kind)
-                .Select(e => (Entity: e, Ref: _session.TryRead(e, key) as int?))
+        var lookup = _lookups.GetOrAdd((kind, key), k =>
+            _session.GetAll(k.Kind)
+                .Select(e => (Entity: e, Ref: _session.TryRead(e, k.Key) as int?))
                 .Where(x => x.Ref is not null)
-                .ToLookup(x => x.Ref!.Value, x => x.Entity);
-            _lookups[(kind, key)] = lookup;
-        }
+                .ToLookup(x => x.Ref!.Value, x => x.Entity));
         return lookup[id];
     }
 }

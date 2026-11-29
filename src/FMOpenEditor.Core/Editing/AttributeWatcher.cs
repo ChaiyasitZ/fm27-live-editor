@@ -73,13 +73,45 @@ public sealed class AttributeWatcher(EditorSession session)
         Changed?.Invoke();
     }
 
-    public void Unwatch(Entity entity)
+    public void Unwatch(Entity entity) => Unwatch(entity, raiseEvent: true);
+
+    private void Unwatch(Entity entity, bool raiseEvent)
     {
+        var removed = false;
         lock (_gate)
         {
-            foreach (var k in _watches.Keys.Where(k => k.Item1 == entity).ToList()) _watches.Remove(k);
+            foreach (var k in _watches.Keys.Where(k => k.Item1 == entity).ToList())
+                removed |= _watches.Remove(k);
         }
-        Changed?.Invoke();
+        if (removed && raiseEvent) Changed?.Invoke();
+    }
+
+    public void NotifyChanged() => Changed?.Invoke();
+
+    /// <summary>
+    /// Updates every watched entity to its current record instance in <paramref name="db"/> after a
+    /// refresh (preserving its new memory address), and drops watches for entities that no longer exist.
+    /// </summary>
+    internal bool Rebind(Data.IGameDatabase db)
+    {
+        var changed = false;
+        lock (_gate)
+        {
+            if (_watches.Count == 0) return false;
+            var entries = _watches.Values.ToList();
+            _watches.Clear();
+            foreach (var w in entries)
+            {
+                if (db.Find(w.Entity.Kind, w.Entity.Id) is not { } fresh)
+                {
+                    changed = true;
+                    continue;
+                }
+                if (fresh != w.Entity) changed = true;
+                _watches[(fresh, w.Key)] = fresh == w.Entity ? w : new Watch(fresh, w.Key, w.Mode) { Value = w.Value };
+            }
+        }
+        return changed;
     }
 
     public void Clear()
@@ -98,8 +130,15 @@ public sealed class AttributeWatcher(EditorSession session)
     }
 
     /// <summary>Checks every watch against the game. Returns how many values were restored.</summary>
-    public int Tick()
+    public int Tick() => Tick(raiseEvents: true, out _);
+
+    /// <summary>
+    /// Checks every watch against the game. When <paramref name="raiseEvents"/> is false (background tick),
+    /// callers inspect <paramref name="watchesChanged"/> and raise events on the UI thread.
+    /// </summary>
+    public int Tick(bool raiseEvents, out bool watchesChanged)
     {
+        watchesChanged = false;
         List<Watch> snapshot;
         lock (_gate)
         {
@@ -144,9 +183,10 @@ public sealed class AttributeWatcher(EditorSession session)
         }
         if (stale is not null)
         {
-            foreach (var dead in stale) Unwatch(dead);
+            foreach (var dead in stale) Unwatch(dead, raiseEvent: raiseEvents);
+            watchesChanged = true;
         }
-        if (restored > 0) session.RaiseValuesChanged();
+        if (restored > 0 && raiseEvents) session.RaiseValuesChanged();
         return restored;
     }
 }

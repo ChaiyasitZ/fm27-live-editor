@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
 using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Model;
@@ -21,11 +22,17 @@ public sealed partial class WatchListViewModel
     public WatchListViewModel(EditorSession session)
     {
         _session = session;
-        session.Watcher.Changed += Reload;
+        session.Watcher.Changed += OnWatcherChanged;
         Reload();
     }
 
     public bool IsEmpty => Items.Count == 0;
+
+    private void OnWatcherChanged()
+    {
+        if (Dispatcher.UIThread.CheckAccess()) Reload();
+        else Dispatcher.UIThread.Post(Reload);
+    }
 
     private void Reload()
     {
@@ -41,5 +48,5 @@ public sealed partial class WatchListViewModel
     [RelayCommand] private void Remove(WatchedEntity item) => _session.Watcher.Unwatch(item.Entity);
     [RelayCommand] private void Clear() => _session.Watcher.Clear();
 
-    public void Detach() => _session.Watcher.Changed -= Reload;
+    public void Detach() => _session.Watcher.Changed -= OnWatcherChanged;
 }

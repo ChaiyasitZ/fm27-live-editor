@@ -129,6 +129,35 @@ public sealed class TransferService(EditorSession session)
 
     public ScheduledTransfer? ScheduledFor(Entity player) => _scheduled.FirstOrDefault(s => s.Request.Player == player);
 
+    public void NotifyChanged() => Changed?.Invoke();
+
+    /// <summary>
+    /// Updates scheduled transfers to point at refreshed <see cref="Entity"/> instances after a
+    /// database refresh, dropping transfers whose player or target club no longer exists.
+    /// </summary>
+    internal bool Rebind(Data.IGameDatabase db)
+    {
+        if (_scheduled.Count == 0) return false;
+        var changed = false;
+        for (var i = _scheduled.Count - 1; i >= 0; i--)
+        {
+            var s = _scheduled[i];
+            if (db.Find(EntityKind.Player, s.Request.Player.Id) is not { } freshPlayer
+                || db.Find(EntityKind.Club, s.Request.ToClub.Id) is not { } freshClub)
+            {
+                _scheduled.RemoveAt(i);
+                changed = true;
+                continue;
+            }
+            if (freshPlayer != s.Request.Player || freshClub != s.Request.ToClub)
+            {
+                _scheduled[i] = s with { Request = s.Request with { Player = freshPlayer, ToClub = freshClub } };
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     /// <summary>
     /// Carries out every scheduled transfer whose date has come. These go straight into the game
     /// rather than waiting in the pending edits, since nobody is there to press Save at that moment.
@@ -136,10 +165,14 @@ public sealed class TransferService(EditorSession session)
     /// user) has moved them meanwhile: that move wins and the scheduled one is dropped, see
     /// <see cref="TakeDropped"/>. Returns how many went through.
     /// </summary>
-    public int Tick()
+    public int Tick() => Tick(raiseEvents: true, out _);
+
+    public int Tick(bool raiseEvents, out bool transfersChanged)
     {
+        transfersChanged = false;
         var due = _scheduled.Where(s => s.Date <= session.GameDate).ToList();
         if (due.Count == 0) return 0;
+        transfersChanged = true;
         var done = 0;
         foreach (var s in due)
         {
@@ -169,8 +202,11 @@ public sealed class TransferService(EditorSession session)
                 Diagnostics.DiagnosticLog.Error("Transfers", ex, $"Scheduled transfer for {s.Request.Player}");
             }
         }
-        session.RaiseValuesChanged();
-        Changed?.Invoke();
+        if (raiseEvents)
+        {
+            session.RaiseValuesChanged();
+            Changed?.Invoke();
+        }
         return done;
     }
 

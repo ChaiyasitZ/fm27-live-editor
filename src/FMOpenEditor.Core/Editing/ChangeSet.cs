@@ -126,4 +126,30 @@ public sealed class ChangeSet
         _pendingByEntity.Clear();
         Changed?.Invoke();
     }
+
+    /// <summary>
+    /// Updates every staged pending change to point at the refreshed <see cref="Entity"/> instance
+    /// (with its new memory address) after <see cref="IGameDatabase.Refresh"/>, dropping entities
+    /// that no longer exist in the database.
+    /// </summary>
+    internal bool Rebind(IGameDatabase db)
+    {
+        if (_pending.IsEmpty) return false;
+        var entries = _pending.Values.ToList();
+        _pending.Clear();
+        _pendingByEntity.Clear();
+        var changed = false;
+        foreach (var c in entries)
+        {
+            if (db.Find(c.Entity.Kind, c.Entity.Id) is not { } fresh)
+            {
+                changed = true;
+                continue;
+            }
+            if (fresh != c.Entity) changed = true;
+            _pending[(fresh, c.Key)] = fresh == c.Entity ? c : c with { Entity = fresh };
+            _pendingByEntity.AddOrUpdate(fresh, 1, (_, count) => count + 1);
+        }
+        return changed;
+    }
 }
