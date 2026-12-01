@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using FMOpenEditor.App.Services;
+using FMOpenEditor.Core.Diagnostics;
 using FMOpenEditor.Core.Graphics;
 using FMOpenEditor.Core.Model;
 using FMOpenEditor.Core.Search;
@@ -22,6 +23,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly Action _picturesChanged;
     private readonly Action? _currencyChanged;
     private readonly Func<Task>? _copyDiagnostics;
+    private readonly Action<string>? _exportRecipe;
+    private readonly Action<string>? _importRecipe;
     private IReadOnlyList<CurrencyOption> _allCurrencies = [];
     private bool _syncingCurrency;
 
@@ -31,6 +34,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasCustomFolder))] private string? _graphicsFolder;
     [ObservableProperty] private string _folderSummary = "";
     [ObservableProperty] private string _librarySummary = "";
+    [ObservableProperty] private bool _canUseRecipes;
+    [ObservableProperty] private string? _recipeStatus;
 
     /// <summary>Euro, pound and dollar: one click each.</summary>
     [ObservableProperty] private IReadOnlyList<CurrencyOption> _commonCurrencies = Money.Common.Select(c => new CurrencyOption(c)).ToList();
@@ -51,11 +56,16 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <param name="picturesChanged">Called when pictures need re-indexing (toggle or folder change).</param>
     /// <param name="currencyChanged">Called when amounts on screen need showing in another currency.</param>
     /// <param name="copyDiagnostics">Called when the user clicks Copy diagnostics.</param>
-    public SettingsViewModel(Action picturesChanged, Action? currencyChanged = null, Func<Task>? copyDiagnostics = null)
+    /// <param name="exportRecipe">Called with a destination file path to export an edit recipe.</param>
+    /// <param name="importRecipe">Called with a source file path to import an edit recipe.</param>
+    public SettingsViewModel(Action picturesChanged, Action? currencyChanged = null, Func<Task>? copyDiagnostics = null,
+        Action<string>? exportRecipe = null, Action<string>? importRecipe = null)
     {
         _picturesChanged = picturesChanged;
         _currencyChanged = currencyChanged;
         _copyDiagnostics = copyDiagnostics;
+        _exportRecipe = exportRecipe;
+        _importRecipe = importRecipe;
         UseCurrencies([]);
         _themeIndex = (int)_settings.Theme;
         _showPictures = _settings.ShowPictures;
@@ -187,6 +197,42 @@ public sealed partial class SettingsViewModel : ObservableObject
     private async Task CopyDiagnostics()
     {
         if (_copyDiagnostics is not null) await _copyDiagnostics();
+    }
+
+    public void SetConnected(bool connected)
+    {
+        CanUseRecipes = connected;
+        if (!connected) RecipeStatus = null;
+    }
+
+    public void ExportRecipe(string path)
+    {
+        if (_exportRecipe is null) return;
+        try
+        {
+            RecipeStatus = null;
+            _exportRecipe(path);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Error("ExportRecipe", ex);
+            RecipeStatus = ex.Message;
+        }
+    }
+
+    public void ImportRecipe(string path)
+    {
+        if (_importRecipe is null) return;
+        try
+        {
+            RecipeStatus = null;
+            _importRecipe(path);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Error("ImportRecipe", ex);
+            RecipeStatus = ex.Message;
+        }
     }
 
     private void Describe()

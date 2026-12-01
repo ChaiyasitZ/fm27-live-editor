@@ -1,0 +1,6 @@
+{
+  "name": "Remove squad bans",
+  "description": "Clear active suspensions for every player in the squad.",
+  "target": "Club", "category": "Clubs", "order": 5, "quick": false,
+  "actions": [ { "custom": "RemoveSquadBans" } ]
+}

@@ -11,46 +11,97 @@
         <Border Classes="tile" Margin="0,2,14,0" VerticalAlignment="Top"><c:Icon Kind="snow" Size="19" /></Border>
         <StackPanel Grid.Column="1" Spacing="4">
           <TextBlock Classes="h1" Text="Watch list" />
-          <TextBlock Classes="muted" TextWrapping="Wrap" MaxWidth="720" HorizontalAlignment="Left"
-                     Text="Frozen attributes are restored whenever the game changes them. Only-up keeps improvements and undoes declines. Checked every 2 seconds while connected. Add people with a right-click in any list." />
+          <TextBlock Classes="muted" TextWrapping="Wrap" MaxWidth="760" HorizontalAlignment="Left"
+                     Text="Frozen attributes are restored whenever the game changes them; Only-up keeps improvements and undoes declines. Future transfers scheduled through the editor also appear here. Click any name to open their page." />
         </StackPanel>
-        <Button Grid.Column="2" Command="{Binding ClearCommand}" VerticalAlignment="Top">
-          <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Kind="discard" Size="15" /><TextBlock Text="Remove all" /></StackPanel>
+        <Button Grid.Column="2" Command="{Binding ClearCommand}" IsVisible="{Binding HasItems}" VerticalAlignment="Top">
+          <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Kind="discard" Size="15" /><TextBlock Text="Remove all watches" /></StackPanel>
         </Button>
       </Grid>
 
       <Panel>
-        <StackPanel IsVisible="{Binding !Items.Count}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
+        <StackPanel IsVisible="{Binding IsAllEmpty}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
           <c:Mascot Width="110" Height="110" HorizontalAlignment="Center" />
-          <TextBlock Classes="h2" Text="Nobody is being watched yet" HorizontalAlignment="Center" />
-          <TextBlock Classes="muted" Text="Right-click a player in any list and choose Freeze attributes." HorizontalAlignment="Center" />
+          <TextBlock Classes="h2" Text="Nothing in your watch list yet" HorizontalAlignment="Center" />
+          <TextBlock Classes="muted" Text="Right-click someone in a list to freeze their attributes, or schedule a future transfer." HorizontalAlignment="Center" />
         </StackPanel>
-      <ScrollViewer>
-        <ItemsControl ItemsSource="{Binding Items}">
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:WatchedEntity">
-              <Border Classes="inset lift" Padding="14,10" Margin="0,0,0,8">
-                <Grid ColumnDefinitions="Auto,*,150,150,Auto">
-                  <Border Width="34" Height="34" CornerRadius="17" ClipToBounds="True" Margin="0,0,12,0"
-                          Background="{DynamicResource FieldBrush}" IsVisible="{Binding Picture.HasImage}">
-                    <Image Source="{Binding Picture.Image}" Stretch="UniformToFill" RenderOptions.BitmapInterpolationMode="HighQuality" />
-                  </Border>
-                  <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" FontWeight="SemiBold" />
-                  <Border Grid.Column="2" Classes="pill" HorizontalAlignment="Left" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal" Spacing="6" TextElement.Foreground="{DynamicResource AccentBrush}">
-                      <c:Icon Kind="{Binding Icon}" Size="13" />
-                      <TextBlock Text="{Binding Mode}" FontSize="12" FontWeight="Medium" />
-                    </StackPanel>
-                  </Border>
-                  <TextBlock Grid.Column="3" Text="{Binding Count, StringFormat='{}{0} attributes'}" Classes="muted num" VerticalAlignment="Center" />
-                  <Button Grid.Column="4" Classes="ghost" Content="Remove" Command="{Binding #Root.((vm:WatchListViewModel)DataContext).RemoveCommand}"
-                          CommandParameter="{Binding}" />
-                </Grid>
-              </Border>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </ScrollViewer>
+
+        <ScrollViewer IsVisible="{Binding !IsAllEmpty}">
+          <StackPanel Spacing="18">
+            <StackPanel Spacing="10" IsVisible="{Binding HasItems}">
+              <TextBlock Classes="eyebrow" Text="WATCHED ATTRIBUTES" />
+              <ItemsControl ItemsSource="{Binding Items}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:WatchedEntity">
+                    <Border Classes="inset lift" Padding="14,10" Margin="0,0,0,8">
+                      <Grid ColumnDefinitions="Auto,*,150,150,Auto">
+                        <Border Width="34" Height="34" CornerRadius="17" ClipToBounds="True" Margin="0,0,12,0"
+                                Background="{DynamicResource FieldBrush}" IsVisible="{Binding Picture.HasImage}">
+                          <Image Source="{Binding Picture.Image}" Stretch="UniformToFill" RenderOptions.BitmapInterpolationMode="HighQuality" />
+                        </Border>
+                        <Button Grid.Column="1" Classes="ghost" HorizontalAlignment="Left" Padding="6,4" ToolTip.Tip="Open editor"
+                                Command="{Binding #Root.((vm:WatchListViewModel)DataContext).OpenCommand}"
+                                CommandParameter="{Binding}">
+                          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        </Button>
+                        <Border Grid.Column="2" Classes="pill" HorizontalAlignment="Left" VerticalAlignment="Center">
+                          <StackPanel Orientation="Horizontal" Spacing="6" TextElement.Foreground="{DynamicResource AccentBrush}">
+                            <c:Icon Kind="{Binding Icon}" Size="13" />
+                            <TextBlock Text="{Binding Mode}" FontSize="12" FontWeight="Medium" />
+                          </StackPanel>
+                        </Border>
+                        <TextBlock Grid.Column="3" Text="{Binding Count, StringFormat='{}{0} attributes'}" Classes="muted num" VerticalAlignment="Center" />
+                        <Button Grid.Column="4" Classes="ghost" Content="Remove"
+                                Command="{Binding #Root.((vm:WatchListViewModel)DataContext).RemoveCommand}"
+                                CommandParameter="{Binding}" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+
+            <StackPanel Spacing="10" IsVisible="{Binding HasTransfers}">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Classes="eyebrow" Text="SCHEDULED TRANSFERS" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="ghost" Command="{Binding ClearTransfersCommand}">
+                  <StackPanel Orientation="Horizontal" Spacing="6"><c:Icon Kind="discard" Size="14" /><TextBlock Text="Cancel all" /></StackPanel>
+                </Button>
+              </Grid>
+              <ItemsControl ItemsSource="{Binding Transfers}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ScheduledTransferItem">
+                    <Border Classes="inset lift" Padding="14,10" Margin="0,0,0,8">
+                      <Grid ColumnDefinitions="Auto,*,Auto,*,115,100,Auto">
+                        <Border Width="34" Height="34" CornerRadius="17" ClipToBounds="True" Margin="0,0,12,0"
+                                Background="{DynamicResource FieldBrush}" IsVisible="{Binding Picture.HasImage}">
+                          <Image Source="{Binding Picture.Image}" Stretch="UniformToFill" RenderOptions.BitmapInterpolationMode="HighQuality" />
+                        </Border>
+                        <Button Grid.Column="1" Classes="ghost" HorizontalAlignment="Left" Padding="6,4" ToolTip.Tip="Open player"
+                                Command="{Binding #Root.((vm:WatchListViewModel)DataContext).OpenPlayerCommand}"
+                                CommandParameter="{Binding}">
+                          <TextBlock Text="{Binding PlayerName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        </Button>
+                        <c:Icon Grid.Column="2" Kind="forward" Size="14" Margin="6,0" VerticalAlignment="Center"
+                                TextElement.Foreground="{DynamicResource MutedBrush}" />
+                        <Button Grid.Column="3" Classes="ghost" HorizontalAlignment="Left" Padding="6,4" ToolTip.Tip="Open destination club"
+                                Command="{Binding #Root.((vm:WatchListViewModel)DataContext).OpenClubCommand}"
+                                CommandParameter="{Binding}">
+                          <TextBlock Text="{Binding ToClubName}" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                        </Button>
+                        <TextBlock Grid.Column="4" Text="{Binding DateText}" Classes="muted num" VerticalAlignment="Center" Margin="8,0" />
+                        <TextBlock Grid.Column="5" Text="{Binding FeeText}" Classes="num" FontWeight="Medium" VerticalAlignment="Center" Margin="8,0" />
+                        <Button Grid.Column="6" Classes="ghost" Content="Cancel"
+                                Command="{Binding #Root.((vm:WatchListViewModel)DataContext).CancelTransferCommand}"
+                                CommandParameter="{Binding}" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
       </Panel>
     </DockPanel>
   </Border>

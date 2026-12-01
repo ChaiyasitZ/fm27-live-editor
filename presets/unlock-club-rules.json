@@ -1,0 +1,6 @@
+{
+  "name": "Unlock club & manager rules",
+  "description": "Become unsackable and allow squad registration and squad numbers anytime (your club only).",
+  "target": "Club", "category": "Clubs", "order": 6, "quick": false,
+  "actions": [ { "custom": "UnlockClubRules" } ]
+}

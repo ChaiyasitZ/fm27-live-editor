@@ -6,6 +6,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using FMOpenEditor.App.ViewModels;
 using FMOpenEditor.App.Views;
+using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Model;
 
 namespace FMOpenEditor.UiTests;
@@ -221,5 +222,103 @@ public class MainWindowTests
         Assert.False(vm.CanGoForward);
 
         w.Close();
+    }
+
+    [AvaloniaFact]
+    public void Settings_export_and_import_recipe_roundtrips_edits_across_sessions()
+    {
+        var tempRecipe = Path.Combine(Path.GetTempPath(), "fmoe-ui-recipe-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            using var vm1 = new MainWindowViewModel();
+            Assert.False(vm1.Settings.CanUseRecipes);
+            vm1.OpenDemoCommand.Execute(null);
+            Pump();
+            Assert.True(vm1.Settings.CanUseRecipes);
+
+            var player = vm1.Session!.GetAll(EntityKind.Player)[0];
+            var club = vm1.Session.GetAll(EntityKind.Club)[0];
+            vm1.Session.Set(player, "Morale", 20);
+            vm1.Session.Set(club, "TeamCohesion", 98);
+
+            vm1.Settings.ExportRecipe(tempRecipe);
+            Assert.True(File.Exists(tempRecipe));
+            Assert.Null(vm1.Settings.RecipeStatus);
+
+            vm1.DisconnectCommand.Execute(null);
+            Assert.False(vm1.Settings.CanUseRecipes);
+
+            using var vm2 = new MainWindowViewModel();
+            vm2.OpenDemoCommand.Execute(null);
+            Pump();
+            vm2.Settings.ImportRecipe(tempRecipe);
+            Assert.Equal(2, vm2.PendingCount);
+            vm2.SaveCommand.Execute(null);
+
+            var p2 = vm2.Session!.Database.Find(EntityKind.Player, player.Id)!;
+            var c2 = vm2.Session.Database.Find(EntityKind.Club, club.Id)!;
+            Assert.Equal(20, vm2.Session.Read(p2, "Morale"));
+            Assert.Equal(98, vm2.Session.Read(c2, "TeamCohesion"));
+        }
+        finally
+        {
+            if (File.Exists(tempRecipe)) File.Delete(tempRecipe);
+        }
+    }
+
+    [AvaloniaFact]
+    public void Watch_list_navigates_to_entities_and_manages_scheduled_transfers()
+    {
+        using var vm = new MainWindowViewModel();
+        vm.OpenDemoCommand.Execute(null);
+        Pump();
+
+        var session = vm.Session!;
+        var player = session.GetAll(EntityKind.Player).First(p => session.TryRead(p, "Loan.Club") is null);
+        var currentClubId = session.TryRead(player, "Contract.Club") as int?;
+        var toClub = session.GetAll(EntityKind.Club).First(c => c.Id != currentClubId);
+
+        session.Watcher.Watch(player, "Attr.Pace", WatchMode.Freeze);
+        var futureDate = session.GameDate.AddDays(30);
+        new SessionStateStore
+        {
+            Transfers =
+            [
+                new SavedTransferEntry
+                {
+                    PlayerId = player.Id,
+                    ToClubId = toClub.Id,
+                    FromClubId = currentClubId,
+                    Date = futureDate,
+                    Fee = 5_000_000,
+                },
+            ],
+        }.RestoreInto(session);
+
+        vm.SelectedNav = vm.Nav.Single(n => n.Title == "Watch list");
+        Pump();
+        var watch = Assert.IsType<WatchListViewModel>(vm.CurrentPage);
+        Assert.False(watch.IsAllEmpty);
+        var watchedItem = Assert.Single(watch.Items);
+        var transferItem = Assert.Single(watch.Transfers);
+
+        watch.OpenCommand.Execute(watchedItem);
+        Pump();
+        var playerBrowser = Assert.IsType<BrowserViewModel>(vm.CurrentPage);
+        Assert.Equal(player, playerBrowser.Editor!.Entity);
+
+        vm.SelectedNav = vm.Nav.Single(n => n.Title == "Watch list");
+        Pump();
+        watch.OpenClubCommand.Execute(transferItem);
+        Pump();
+        var clubBrowser = Assert.IsType<BrowserViewModel>(vm.CurrentPage);
+        Assert.Equal(toClub, clubBrowser.Editor!.Entity);
+
+        vm.SelectedNav = vm.Nav.Single(n => n.Title == "Watch list");
+        Pump();
+        watch.CancelTransferCommand.Execute(transferItem);
+        Pump();
+        Assert.Empty(watch.Transfers);
+        Assert.Empty(session.Transfers.Scheduled);
     }
 }

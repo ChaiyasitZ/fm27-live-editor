@@ -68,8 +68,7 @@ public static class PropertyCatalog
 
     public static readonly string[] StaffCoaching =
     [
-        "Attacking", "Defending", "Fitness", "GK Distribution", "GK Handling", "GK Shot Stopping",
-        "Mental", "Tactical", "Technical", "Working With Youngsters",
+        "Attacking", "Defending", "Fitness", "Tactical", "Technical", "Working With Youngsters",
     ];
 
     public static readonly string[] StaffMental =
@@ -320,8 +319,12 @@ public static class PropertyCatalog
         Choice("Role", "Role", "Profile", StaffRoles),
         Int("CurrentAbility", "Current ability", "Profile", 1, 200),
         Int("PotentialAbility", "Potential ability", "Profile", 1, 200),
+        new PropertyDef("Manager.Unsackable", "Become unsackable", "Profile", ValueKind.Boolean) { HideWhenNull = true },
         .. Reputation(),
         .. Attributes("Coach", "Coaching", StaffCoaching),
+        new PropertyDef("Goalkeeping", "Goalkeeping", "Coaching", ValueKind.Integer) { Min = 1, Max = 20, IsAttribute = true },
+        new PropertyDef("Possession", "Possession", "Coaching", ValueKind.Integer) { Min = 1, Max = 20, IsAttribute = true },
+        new PropertyDef("SetPieces", "Set pieces", "Coaching", ValueKind.Integer) { Min = 1, Max = 20, IsAttribute = true },
         .. Attributes("Mental", "Mental", StaffMental),
         .. Attributes("Knowledge", "Knowledge", StaffKnowledge),
         Ref("Contract.Club", "Club", "Contract", EntityKind.Club),
@@ -339,9 +342,17 @@ public static class PropertyCatalog
         Int("Reputation", "Reputation", "Profile", 0, 10000),
         Int("TeamCohesion", "Team cohesion", "Profile", 0, 100),
         Int("TacticalFamiliarity", "Tactical familiarity", "Profile", 0, 100),
+        new PropertyDef("Manager.Unsackable", "Become unsackable", "Profile", ValueKind.Boolean) { HideWhenNull = true },
+        new PropertyDef("Manager.AllowSquadRegistrationAnytime", "Allow squad registration anytime", "Profile", ValueKind.Boolean) { HideWhenNull = true },
+        new PropertyDef("Manager.AllowSquadNumbersAnytime", "Allow squad numbers anytime", "Profile", ValueKind.Boolean) { HideWhenNull = true },
 
         Money("Finance.Balance", "Balance", "Finances"),
         Money("Finance.TransferBudget", "Transfer budget", "Finances"),
+        new PropertyDef("Finance.ScoutingBudget", "Scouting budget", "Finances", ValueKind.Money)
+        {
+            Min = -1_000_000_000_000, Max = 1_000_000_000_000, HideWhenNull = true,
+        },
+        Int("Finance.TransferRevenueRetained", "Transfer revenue retained (%)", "Finances", 0, 100),
         Money("Finance.WageBudget", "Wage budget (per week)", "Finances"),
         Money("Finance.MaxWage", "Maximum wage (per week)", "Finances"),
         Money("Finance.TransferIncome", "Players sold income (season)", "Finances"),

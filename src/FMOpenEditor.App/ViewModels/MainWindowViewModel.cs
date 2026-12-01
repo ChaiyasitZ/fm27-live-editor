@@ -93,7 +93,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _watchTimer.Tick += async (_, _) => await RunWatchTickAsync();
         _watchTimer.Start();
 
-        Settings = new SettingsViewModel(StartGraphics, OnCurrencyChanged, CopyDiagnostics);
+        Settings = new SettingsViewModel(StartGraphics, OnCurrencyChanged, CopyDiagnostics, p => ExportRecipe(p), p => ImportRecipe(p));
         ImageService.Instance.Changed += OnGraphicsChanged;
         IsNight = AppServices.IsNight;
         if (Avalonia.Application.Current is { } app)
@@ -184,6 +184,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (!_restoring) Visit(new Spot(value, (page as BrowserViewModel)?.Editor?.Entity));
     }
 
+    partial void OnSessionChanged(EditorSession? value) => Settings?.SetConnected(value is not null);
+
     partial void OnAutoSaveChanged(bool value)
     {
         if (Session is null) return;
@@ -226,26 +228,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            var (memory, db) = await Task.Run<(ProcessMemory, LiveDatabase)>(() =>
-            {
-                var m = new ProcessMemory(game.ProcessId);
-                try
-                {
-                    var live = new LiveDatabase(m, def, game.ModuleBase, game.ModuleSize,
-                        $"FM {def.Version} · live (build {game.ModuleVersion})", owner: m);
-                    if (!DefinitionLibrary.IsExactMatch(def, game.ModuleVersion))
-                    {
-                        live.SetReadOnly($"FM build {game.ModuleVersion} is not verified for definition {def.Version}; opened in read-only mode to protect your save.");
-                    }
-                    live.VerifySanity();
-                    return (m, live);
-                }
-                catch
-                {
-                    m.Dispose();
-                    throw;
-                }
-            });
+            var (memory, db) = await Task.Run(() => AttachLiveDatabase(game, def));
             _edition = def.Version.Split('.')[0];
 
             var mapped = def.Structs.Values.Sum(f => f.Values.Count(x => x.IsMapped));
@@ -281,6 +264,29 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         finally
         {
             IsBusy = false;
+        }
+    }
+
+    private static (ProcessMemory Memory, LiveDatabase Database) AttachLiveDatabase(GameProcess game, GameDefinition def)
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Connecting to the game is only supported on Windows.");
+        var m = new ProcessMemory(game.ProcessId);
+        try
+        {
+            var live = new LiveDatabase(m, def, game.ModuleBase, game.ModuleSize,
+                $"FM {def.Version} · live (build {game.ModuleVersion})", owner: m);
+            if (!DefinitionLibrary.IsExactMatch(def, game.ModuleVersion))
+            {
+                live.SetReadOnly($"FM build {game.ModuleVersion} is not verified for definition {def.Version}; opened in read-only mode to protect your save.");
+            }
+            live.VerifySanity();
+            return (m, live);
+        }
+        catch
+        {
+            m.Dispose();
+            throw;
         }
     }
 
@@ -365,7 +371,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 first = false;
             }
         }
-        Nav.Add(new NavItem("Watch list", "snow", () => new WatchListViewModel(session), "TOOLS"));
+        Nav.Add(new NavItem("Watch list", "snow", () => new WatchListViewModel(session, Navigate), "TOOLS"));
         Nav.Add(new NavItem("Research", "flask", () => new ResearchViewModel(_liveMemory, _liveModuleInfo, _liveModuleBase, _liveModuleSize)));
         SelectedNav = Nav[0];
         UpdatePending();
@@ -610,6 +616,40 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// <summary>Builds a full diagnostic report for the current session and recent log events.</summary>
     public string BuildDiagnosticsReport() =>
         DiagnosticLog.BuildReport(Session, AppVersion, _liveModuleInfo);
+
+    /// <summary>Exports staged pending edits (or the last saved batch) to a portable JSON recipe file.</summary>
+    public int ExportRecipe(string path, string? name = null)
+    {
+        if (Session is not { } session)
+            throw new InvalidOperationException("Connect to a save before exporting an edit recipe.");
+        var recipeName = string.IsNullOrWhiteSpace(name) ? Path.GetFileNameWithoutExtension(path) : name;
+        var recipe = EditRecipe.FromSession(session, string.IsNullOrWhiteSpace(recipeName) ? "Edit Recipe" : recipeName);
+        if (recipe.Edits.Count == 0)
+        {
+            Status = "No pending or recently saved edits to export yet.";
+            return 0;
+        }
+        recipe.Save(path);
+        Status = $"Exported {recipe.Edits.Count} edit(s) to {Path.GetFileName(path)}.";
+        return recipe.Edits.Count;
+    }
+
+    /// <summary>Loads a portable JSON recipe file and stages (or auto-saves) its edits into the current session.</summary>
+    public (int Applied, int Skipped) ImportRecipe(string path)
+    {
+        if (Session is not { } session)
+            throw new InvalidOperationException("Connect to a save before importing an edit recipe.");
+        var recipe = EditRecipe.Load(path);
+        var (applied, skipped) = recipe.ApplyTo(session);
+        if (applied > 0 && AutoSave) Save();
+        foreach (var p in _pages.Values.OfType<BrowserViewModel>()) p.Editor?.Reload();
+        Status = applied == 0
+            ? $"No edits from {Path.GetFileName(path)} matched editable fields in this save ({skipped} skipped)."
+            : skipped == 0
+                ? $"Imported {applied} edit(s) from {Path.GetFileName(path)}{(AutoSave ? " and saved" : ", ready to save")}."
+                : $"Imported {applied} edit(s) from {Path.GetFileName(path)} ({skipped} skipped){(AutoSave ? " and saved" : ", ready to save")}.";
+        return (applied, skipped);
+    }
 
     [RelayCommand]
     private async Task CopyDiagnostics()

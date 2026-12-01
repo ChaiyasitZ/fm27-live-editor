@@ -285,4 +285,234 @@ public sealed partial class LiveDatabase
         if (!WritePlayerTacticalFamiliarity(entity.Address, field, amount))
             throw new NotSupportedException($"{prop.Label} is empty for this record, so there is nothing to edit in place.");
     }
+
+    private static readonly UnhappinessLayoutDef DefaultUnhappinessLayout = new();
+
+    private IEnumerable<nint> ActiveUnhappinessEntries(nint personAddr, FieldDef field, UnhappinessLayoutDef layout)
+    {
+        var holders = new List<nint>();
+        if (FieldAddress(personAddr, field) is { } mainPtrAddr && _memory.ReadPointer(mainPtrAddr) is var mainHolder and not 0)
+            holders.Add(mainHolder);
+
+        if (layout.ParsedSecondaryContractsOffset is { } secOff && _memory.ReadPointer(personAddr + secOff) is var secTable and not 0)
+        {
+            var cUnhOff = layout.ParsedContractUnhappinessOffset;
+            for (var s = 0; s < layout.SecondaryContractSlots; s++)
+            {
+                if (_memory.ReadPointer(secTable + s * 8) is var c and not 0
+                    && _memory.ReadPointer(c + cUnhOff) is var h and not 0
+                    && !holders.Contains(h))
+                {
+                    holders.Add(h);
+                }
+            }
+        }
+
+        var emptyYear = _def.DateDayBase == 1 ? 1900 : 0;
+        var countAt = layout.ParsedCountOffset;
+        var headAt = layout.ParsedHeadOffset;
+        var entriesAt = layout.ParsedEntriesOffset;
+        var dateAt = layout.ParsedResolvedDateOffset;
+        var ring = layout.RingSize;
+        if (ring <= 0) yield break;
+
+        foreach (var holder in holders)
+        {
+            var count = _memory.ReadByte(holder + countAt);
+            if (count == 0 || count > ring) continue;
+            var head = _memory.ReadByte(holder + headAt);
+            if (head >= ring) continue;
+            for (var i = 0; i < count; i++)
+            {
+                var slot = (head + i) % ring;
+                var entry = _memory.ReadPointer(holder + entriesAt + slot * 8);
+                if (entry == 0) continue;
+                var rawDay = _memory.ReadUInt16(entry + dateAt);
+                var rawYear = _memory.ReadUInt16(entry + dateAt + 2);
+                if (rawYear == emptyYear && (rawDay & 0x1FF) == _def.DateDayBase)
+                    yield return entry;
+            }
+        }
+    }
+
+    private object? ReadUnhappiness(nint personAddr, FieldDef field)
+    {
+        var layout = field.Unhappiness ?? DefaultUnhappinessLayout;
+        var hasContract = FieldAddress(personAddr, field) is not null
+                          || (layout.ParsedSecondaryContractsOffset is { } secOff && _memory.ReadPointer(personAddr + secOff) != 0);
+        if (!hasContract) return null;
+        return ActiveUnhappinessEntries(personAddr, field, layout).Count();
+    }
+
+    private void WriteUnhappiness(Entity entity, FieldDef field, PropertyDef prop, object? value)
+    {
+        var layout = field.Unhappiness ?? DefaultUnhappinessLayout;
+        var target = value is null ? 0 : (int)Math.Round(Values.ToDouble(value));
+        var active = ActiveUnhappinessEntries(entity.Address, field, layout).ToList();
+        if (target != 0)
+        {
+            if (active.Count == target) return;
+            throw new NotSupportedException($"{prop.Label} can be cleared to 0, but new unhappiness reasons cannot be added.");
+        }
+        if (active.Count == 0) return;
+
+        var today = GameDate;
+        var dateAt = layout.ParsedResolvedDateOffset;
+        foreach (var entry in active)
+        {
+            var rawDay = _memory.ReadUInt16(entry + dateAt);
+            var flags = (ushort)(rawDay & ~0x1FF);
+            var dateBytes = new byte[4];
+            BinaryPrimitives.WriteUInt16LittleEndian(dateBytes, (ushort)(flags | (today.DayOfYear - 1 + _def.DateDayBase)));
+            BinaryPrimitives.WriteUInt16LittleEndian(dateBytes.AsSpan(2), (ushort)today.Year);
+            Put(entry + dateAt, dateBytes);
+        }
+    }
+
+    private object? ReadRelation(nint vecAddr, RelationEntryDef rel)
+    {
+        if (rel.Stride <= 0) return null;
+        var begin = _memory.ReadPointer(vecAddr);
+        var end = _memory.ReadPointer(vecAddr + 8);
+        if (begin == 0 || end <= begin || (end - begin) % rel.Stride != 0 || (end - begin) / rel.Stride > MaxEntries)
+            return null;
+        var kindAt = rel.ParsedKindOffset;
+        var targetAt = rel.ParsedTargetOffset;
+        for (var e = begin; e < end; e += rel.Stride)
+        {
+            if (_memory.ReadByte(e + kindAt) != rel.Kind) continue;
+            var ptr = _memory.ReadPointer(e + targetAt);
+            return ptr != 0 && _snapshot.ByAddress.TryGetValue(ptr, out var target) ? target.Id : null;
+        }
+        return null;
+    }
+
+    private void WriteRelation(Entity entity, FieldDef field, RelationEntryDef rel, PropertyDef prop, object? value)
+    {
+        var stride = rel.Stride;
+        if (stride < 16) throw new InvalidDataException($"{prop.Key} relation stride must be at least 16 bytes.");
+        var vecAddr = FieldAddress(entity.Address, field)
+                      ?? throw new NotSupportedException($"{prop.Label} is empty for this record, so there is nothing to edit in place.");
+        var begin = _memory.ReadPointer(vecAddr);
+        var end = _memory.ReadPointer(vecAddr + 8);
+        var cap = _memory.ReadPointer(vecAddr + 16);
+        if (begin == 0 || end < begin || cap < end || (end - begin) % stride != 0 || (cap - begin) % stride != 0 || (cap - begin) / stride > MaxEntries)
+            throw new NotSupportedException($"{prop.Label}: the relation list cannot be read safely for this record.");
+
+        var kindAt = rel.ParsedKindOffset;
+        var targetAt = rel.ParsedTargetOffset;
+        if (value is null)
+        {
+            var kept = new List<byte[]>();
+            var removed = 0;
+            for (var e = begin; e < end; e += stride)
+            {
+                if (_memory.ReadByte(e + kindAt) == rel.Kind) removed++;
+                else kept.Add(_memory.ReadBytes(e, stride));
+            }
+            if (removed == 0) return;
+            var totalBytes = (int)(end - begin);
+            var packed = new byte[totalBytes];
+            for (var i = 0; i < kept.Count; i++) kept[i].CopyTo(packed, i * stride);
+            Put(begin, packed);
+            Put(vecAddr + 8, BitConverter.GetBytes((long)(begin + kept.Count * stride)));
+            return;
+        }
+
+        var refKind = prop.RefKind ?? throw new InvalidDataException($"{prop.Key} has no reference kind.");
+        if (value is not int id || Find(refKind, id) is not { } target)
+            throw new NotSupportedException($"{prop.Label}: target {refKind.ToString().ToLowerInvariant()} not found.");
+        EnsureEntityIdentity(target);
+
+        for (var e = begin; e < end; e += stride)
+        {
+            if (_memory.ReadByte(e + kindAt) == rel.Kind)
+            {
+                Put(e + targetAt, BitConverter.GetBytes((long)target.Address));
+                return;
+            }
+        }
+
+        var entryBytes = new byte[stride];
+        BinaryPrimitives.WriteInt64LittleEndian(entryBytes.AsSpan((int)targetAt), target.Address);
+        entryBytes[(int)rel.ParsedCategoryOffset] = (byte)rel.Category;
+        entryBytes[(int)kindAt] = (byte)rel.Kind;
+        entryBytes[(int)rel.ParsedParam1Offset] = (byte)rel.Param1;
+        entryBytes[(int)rel.ParsedParam2Offset] = (byte)rel.Param2;
+        BinaryPrimitives.WriteUInt16LittleEndian(entryBytes.AsSpan((int)rel.ParsedTailOffset), (ushort)rel.Tail);
+
+        var count = (int)((end - begin) / stride);
+        var capacity = (int)((cap - begin) / stride);
+        if (capacity > count)
+        {
+            Put(end, entryBytes);
+            Put(vecAddr + 8, BitConverter.GetBytes((long)(end + stride)));
+            return;
+        }
+
+        if (StrideBlockRoom(begin, capacity, stride, rel.BlockSizes) is { } blockEnd)
+        {
+            Put(end, entryBytes);
+            var hdr = new byte[16];
+            BinaryPrimitives.WriteInt64LittleEndian(hdr, end + stride);
+            BinaryPrimitives.WriteInt64LittleEndian(hdr.AsSpan(8), blockEnd);
+            Put(vecAddr + 8, hdr);
+            return;
+        }
+
+        if (rel.Donors is { } donorKindName && Enum.TryParse<EntityKind>(donorKindName, out var donorKind))
+        {
+            (nint Vec, nint Begin, int Count, int Cap)? donor = null;
+            foreach (var owner in GetAll(donorKind))
+            {
+                if (owner.Address == entity.Address || FieldAddress(owner.Address, field) is not { } dv || dv == vecAddr) continue;
+                var db = _memory.ReadPointer(dv);
+                var de = _memory.ReadPointer(dv + 8);
+                var dc = _memory.ReadPointer(dv + 16);
+                if (db == 0 || de < db || dc < de || (de - db) % stride != 0 || (dc - db) % stride != 0) continue;
+                var dCount = (int)((de - db) / stride);
+                var dCap = (int)((dc - db) / stride);
+                if (dCap > MaxEntries || dCap <= count || dCount > capacity) continue;
+                if (donor is null || dCap < donor.Value.Cap) donor = (dv, db, dCount, dCap);
+            }
+            if (donor is { } give)
+            {
+                var theirs = give.Count > 0 ? _memory.ReadBytes(give.Begin, give.Count * stride) : null;
+                var mine = new byte[(count + 1) * stride];
+                if (count > 0) _memory.ReadBytes(begin, count * stride).CopyTo(mine, 0);
+                entryBytes.CopyTo(mine, count * stride);
+                Put(give.Begin, mine);
+                if (theirs is not null) Put(begin, theirs);
+                Put(vecAddr, StrideTriple(give.Begin, count + 1, give.Cap, stride));
+                Put(give.Vec, StrideTriple(begin, give.Count, capacity, stride));
+                return;
+            }
+        }
+
+        throw new NotSupportedException($"{prop.Label}: the relation list is full and no spare buffer could be borrowed.");
+    }
+
+    private nint? StrideBlockRoom(nint begin, int capacity, int stride, List<int>? sizes)
+    {
+        if (sizes is not { Count: > 0 }) return null;
+        var used = capacity * stride;
+        if (used <= sizes[0] || used > sizes[^1]) return null;
+        var block = sizes.First(s => s >= used);
+        if (block - used < stride) return null;
+        var capEnd = begin + used;
+        byte[] tail;
+        try { tail = _memory.ReadBytes(capEnd, block - used); }
+        catch (Exception) { return null; }
+        if (tail.Length != block - used || tail.Any(x => x != 0)) return null;
+        return begin + block / stride * stride;
+    }
+
+    private static byte[] StrideTriple(nint begin, int count, int capacity, int stride)
+    {
+        var b = new byte[24];
+        BinaryPrimitives.WriteInt64LittleEndian(b, begin);
+        BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(8), begin + count * stride);
+        BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(16), begin + capacity * stride);
+        return b;
+    }
 }

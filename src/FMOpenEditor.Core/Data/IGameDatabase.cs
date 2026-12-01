@@ -44,6 +44,23 @@ public interface IGameDatabase : IDisposable
     object? Read(Entity entity, string key);
     void Write(Entity entity, string key, object? value);
 
+    /// <summary>All players currently contracted to <paramref name="club"/>.</summary>
+    IReadOnlyList<Entity> GetClubPlayers(Entity club)
+    {
+        if (club.Kind != EntityKind.Club || !Supports(EntityKind.Player, "Contract.Club")) return [];
+        var result = new List<Entity>();
+        foreach (var player in GetAll(EntityKind.Player))
+        {
+            try
+            {
+                if (Read(player, "Contract.Club") is int cid && cid == club.Id)
+                    result.Add(player);
+            }
+            catch { }
+        }
+        return result;
+    }
+
     /// <summary>Re-reads entity lists (players move, regens are created while the game runs).</summary>
     void Refresh();
 }

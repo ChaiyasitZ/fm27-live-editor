@@ -1,0 +1,6 @@
+{
+  "name": "Inspire squad",
+  "description": "Maximise team cohesion, tactical familiarity, morale and contract happiness for every player in the squad.",
+  "target": "Club", "category": "Clubs", "order": 4, "quick": true,
+  "actions": [ { "custom": "InspireSquad" } ]
+}

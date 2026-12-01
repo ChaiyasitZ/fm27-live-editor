@@ -101,5 +101,25 @@
         </Button>
       </WrapPanel>
     </StackPanel>
+
+    <Rectangle Height="1" Fill="{DynamicResource HairlineBrush}" />
+
+    <StackPanel Spacing="8">
+      <TextBlock Classes="eyebrow" Text="EDIT RECIPES" />
+      <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap"
+                 Text="Save your staged or last-saved edits as a portable JSON file keyed by Unique ID, and re-apply them to any save." />
+      <WrapPanel>
+        <Button Click="OnExportRecipe" IsEnabled="{Binding CanUseRecipes}" Margin="0,0,6,6"
+                ToolTip.Tip="Export staged edits (or your last save) to a JSON file">
+          <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Kind="save" Size="14" /><TextBlock Text="Export recipe…" /></StackPanel>
+        </Button>
+        <Button Click="OnImportRecipe" IsEnabled="{Binding CanUseRecipes}" Margin="0,0,6,6"
+                ToolTip.Tip="Import edits from a JSON recipe file into this save">
+          <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Kind="open" Size="14" /><TextBlock Text="Import recipe…" /></StackPanel>
+        </Button>
+      </WrapPanel>
+      <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap" Text="{Binding RecipeStatus}"
+                 IsVisible="{Binding RecipeStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+    </StackPanel>
   </StackPanel>
 </UserControl>

@@ -1,0 +1,6 @@
+{
+  "name": "Heal squad",
+  "description": "Restore full fitness and sharpness and clear injuries and fatigue for every player in the squad.",
+  "target": "Club", "category": "Clubs", "order": 3, "quick": true,
+  "actions": [ { "custom": "HealSquad" } ]
+}

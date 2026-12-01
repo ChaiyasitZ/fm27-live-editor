@@ -203,9 +203,10 @@ public enum FieldType
     FmString,
     /// <summary>
     /// A flag the game keeps as a std::vector of pointers (begin at the offset, end 8 bytes later):
-    /// true while any element has a non-zero counter at <see cref="FieldDef.ElementOffset"/>
-    /// (<see cref="FieldDef.ElementBytes"/> wide). Writing false zeroes those counters and lets the
-    /// game treat the list as empty (FM27 shows the player fit by the next day). It can't be set to true.
+    /// when <see cref="FieldDef.ElementBytes"/> is positive, true while any element has a non-zero counter at
+    /// <see cref="FieldDef.ElementOffset"/> and writing false zeroes those counters; when <see cref="FieldDef.ElementBytes"/>
+    /// is 0, true while the vector is non-empty and writing false sets <c>end = begin</c> (used by <c>IsBanned</c>).
+    /// It can't be set to true.
     /// </summary>
     ListFlag,
     /// <summary>
@@ -221,6 +222,12 @@ public enum FieldType
     /// and writes every player in the club's squad list.
     /// </summary>
     TacticalFamiliarity,
+    /// <summary>
+    /// FM27 Contract Unhappiness count: stored in a ring buffer of unhappiness pointers on the player's
+    /// contract(s) ([contract + 0x30]). Reading counts unresolved entries; writing 0 stamps the current
+    /// game date as the resolution date on every active entry.
+    /// </summary>
+    Unhappiness,
 }
 
 public sealed class FieldDef
@@ -377,9 +384,21 @@ public sealed class FieldDef
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TacticalLayoutDef? Tactical { get; set; }
 
+    /// <summary>Layout parameters for <see cref="FieldType.Unhappiness"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public UnhappinessLayoutDef? Unhappiness { get; set; }
+
+    /// <summary>When set on an <see cref="FieldType.EntityPtr"/>, reads and writes a typed entry inside a person's relation vector.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RelationEntryDef? Relation { get; set; }
+
     /// <summary>Marks a newly reverse-engineered field as experimental in metadata/diagnostics.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Experimental { get; set; }
+
+    /// <summary>When true, the field lives on the human manager's <c>db::HUMAN_NON_PLAYER</c> record (for Staff: only if the staff entity is a human manager; for Club: the human manager managing that club). Returns null on AI entities and refuses writes.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ViaHumanManager { get; set; }
 
     /// <summary>Set by whoever verified this field in-game.</summary>
     public bool Verified { get; set; }
@@ -431,6 +450,58 @@ public sealed class TacticalLayoutDef
     [JsonIgnore] public nint ParsedFormationSlot => (nint)GameDefinition.ParseOffset(FormationSlot);
     [JsonIgnore] public nint ParsedFormationValueOffset => (nint)GameDefinition.ParseOffset(FormationValueOffset);
     [JsonIgnore] public nint? ParsedDirtyOffset => string.IsNullOrWhiteSpace(DirtyOffset) ? null : (nint)GameDefinition.ParseOffset(DirtyOffset);
+}
+
+/// <summary>
+/// Data-driven layout of a contract's unhappiness ring buffer (<see cref="FieldType.Unhappiness"/>).
+/// </summary>
+public sealed class UnhappinessLayoutDef
+{
+    public string CountOffset { get; set; } = "0x0";
+    public string EntriesOffset { get; set; } = "0x8";
+    public string HeadOffset { get; set; } = "0x58";
+    public int RingSize { get; set; } = 10;
+    public string ResolvedDateOffset { get; set; } = "0x4";
+    public string? SecondaryContractsOffset { get; set; } = "0xB0";
+    public int SecondaryContractSlots { get; set; } = 4;
+    public string ContractUnhappinessOffset { get; set; } = "0x30";
+
+    [JsonIgnore] public nint ParsedCountOffset => (nint)GameDefinition.ParseOffset(CountOffset);
+    [JsonIgnore] public nint ParsedEntriesOffset => (nint)GameDefinition.ParseOffset(EntriesOffset);
+    [JsonIgnore] public nint ParsedHeadOffset => (nint)GameDefinition.ParseOffset(HeadOffset);
+    [JsonIgnore] public nint ParsedResolvedDateOffset => (nint)GameDefinition.ParseOffset(ResolvedDateOffset);
+    [JsonIgnore] public nint? ParsedSecondaryContractsOffset =>
+        string.IsNullOrWhiteSpace(SecondaryContractsOffset) ? null : (nint)GameDefinition.ParseOffset(SecondaryContractsOffset);
+    [JsonIgnore] public nint ParsedContractUnhappinessOffset => (nint)GameDefinition.ParseOffset(ContractUnhappinessOffset);
+}
+
+/// <summary>
+/// Data-driven layout of a 16-byte entry in <c>db::PERSON_RELATIONS</c> (<c>[person + 0x78] + 0x00..0x10</c>),
+/// used for <c>TrainedAtClub</c>, <c>TrainedInNation</c>, and <c>SecondNation</c>.
+/// </summary>
+public sealed class RelationEntryDef
+{
+    public int Stride { get; set; } = 16;
+    public string TargetOffset { get; set; } = "0x0";
+    public string CategoryOffset { get; set; } = "0xA";
+    public int Category { get; set; } = 1;
+    public string KindOffset { get; set; } = "0xB";
+    public int Kind { get; set; }
+    public string Param1Offset { get; set; } = "0xC";
+    public int Param1 { get; set; } = 1;
+    public string Param2Offset { get; set; } = "0xD";
+    public int Param2 { get; set; }
+    public string TailOffset { get; set; } = "0xE";
+    public int Tail { get; set; } = 0xFF00;
+    public string? Donors { get; set; } = "Player";
+    public List<int>? BlockSizes { get; set; }
+
+    [JsonIgnore] public nint ParsedTargetOffset => (nint)GameDefinition.ParseOffset(TargetOffset);
+    [JsonIgnore] public nint ParsedCategoryOffset => (nint)GameDefinition.ParseOffset(CategoryOffset);
+    [JsonIgnore] public nint ParsedKindOffset => (nint)GameDefinition.ParseOffset(KindOffset);
+    [JsonIgnore] public nint ParsedParam1Offset => (nint)GameDefinition.ParseOffset(Param1Offset);
+    [JsonIgnore] public nint ParsedParam2Offset => (nint)GameDefinition.ParseOffset(Param2Offset);
+    [JsonIgnore] public nint ParsedTailOffset => (nint)GameDefinition.ParseOffset(TailOffset);
 }
 
 /// <summary>A place in a record: pointer hops, then an offset.</summary>

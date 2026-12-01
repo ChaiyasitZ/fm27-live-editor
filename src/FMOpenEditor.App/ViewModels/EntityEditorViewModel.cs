@@ -71,8 +71,8 @@ public sealed partial class EntityEditorViewModel : ObservableObject
 
         Groups = supported
             .Where(p => p.Key != PropertyCatalog.DisplayName)
-            // A bonus the contract lacks can't be added in a live game (no room in its list), so it is not shown.
-            .Where(p => p.Category != "Bonuses" || session.TryRead(entity, p.Key) is not null)
+            // A bonus the contract lacks or a human-manager-only field on an AI entity is hidden when it reads as null.
+            .Where(p => (!p.HideWhenNull && p.Category != "Bonuses") || session.TryRead(entity, p.Key) is not null)
             .GroupBy(p => p.Category)
             .Select(g =>
             {

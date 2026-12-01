@@ -156,6 +156,8 @@ public sealed class DemoDatabase : IGameDatabase
                     ["TacticalFamiliarity"] = Math.Clamp(strength, 50, 95),
                     ["Finance.Balance"] = (long)strength * strength * Between(5_000, 30_000),
                     ["Finance.TransferBudget"] = (long)strength * strength * Between(1_000, 8_000),
+                    ["Finance.ScoutingBudget"] = (long)((strength + c) % 5 + 1) * 500_000L,
+                    ["Finance.TransferRevenueRetained"] = 60 + c % 5 * 10,
                     ["Finance.WageBudget"] = (long)strength * Between(8_000, 20_000),
                     ["Finance.MaxWage"] = (long)strength * Between(2_000, 5_000),
                     ["Finance.TransferIncome"] = 0L,

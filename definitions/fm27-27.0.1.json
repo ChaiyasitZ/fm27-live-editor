@@ -324,11 +324,22 @@
         "verified": false
       },
       "SecondNation": {
-        "offset": null,
+        "offset": "0x0",
         "type": "entityPtr",
+        "path": [
+          "0x78"
+        ],
+        "relation": {
+          "category": 8,
+          "kind": 9,
+          "param1": 100,
+          "param2": 80,
+          "donors": "Player",
+          "blockSizes": [32, 48, 64, 80, 96, 112, 128, 144, 160, 192, 224, 256, 288, 320, 384, 448, 512]
+        },
         "scale": 1,
         "maxLength": 64,
-        "verified": false
+        "verified": true
       },
       "Height": {
         "offset": "-0x5A",
@@ -401,18 +412,40 @@
         "verified": false
       },
       "TrainedAtClub": {
-        "offset": null,
+        "offset": "0x0",
         "type": "entityPtr",
+        "path": [
+          "0x78"
+        ],
+        "relation": {
+          "category": 1,
+          "kind": 72,
+          "param1": 1,
+          "param2": 0,
+          "donors": "Player",
+          "blockSizes": [32, 48, 64, 80, 96, 112, 128, 144, 160, 192, 224, 256, 288, 320, 384, 448, 512]
+        },
         "scale": 1,
         "maxLength": 64,
-        "verified": false
+        "verified": true
       },
       "TrainedInNation": {
-        "offset": null,
+        "offset": "0x0",
         "type": "entityPtr",
+        "path": [
+          "0x78"
+        ],
+        "relation": {
+          "category": 8,
+          "kind": 70,
+          "param1": 1,
+          "param2": 0,
+          "donors": "Player",
+          "blockSizes": [32, 48, 64, 80, 96, 112, 128, 144, 160, 192, 224, 256, 288, 320, 384, 448, 512]
+        },
         "scale": 1,
         "maxLength": 64,
-        "verified": false
+        "verified": true
       },
       "Looks.SkinTone": {
         "offset": "0x90",
@@ -1040,18 +1073,25 @@
         "verified": true
       },
       "IsBanned": {
-        "offset": null,
-        "type": "bool",
+        "offset": "0x18",
+        "type": "listFlag",
+        "path": [
+          "-0x190"
+        ],
+        "elementBytes": 0,
         "scale": 1,
         "maxLength": 64,
-        "verified": false
+        "verified": true
       },
       "IsRetiredFromInternational": {
-        "offset": null,
+        "offset": "0x34",
         "type": "bool",
+        "path": [
+          "-0x168"
+        ],
         "scale": 1,
         "maxLength": 64,
-        "verified": false
+        "verified": true
       },
       "Contract.Club": {
         "offset": "0x30",
@@ -1449,11 +1489,24 @@
         ]
       },
       "Contract.UnhappinessReasons": {
-        "offset": null,
-        "type": "u8",
+        "offset": "0x30",
+        "type": "unhappiness",
+        "path": [
+          "0xA8"
+        ],
+        "unhappiness": {
+          "countOffset": "0x0",
+          "entriesOffset": "0x8",
+          "headOffset": "0x58",
+          "ringSize": 10,
+          "resolvedDateOffset": "0x4",
+          "secondaryContractsOffset": "0xB0",
+          "secondaryContractSlots": 4,
+          "contractUnhappinessOffset": "0x30"
+        },
         "scale": 1,
         "maxLength": 64,
-        "verified": false
+        "verified": true
       },
       "Transfer.FutureClub": {
         "offset": null,
@@ -1686,6 +1739,15 @@
         "maxLength": 64,
         "verified": false
       },
+      "Manager.Unsackable": {
+        "offset": "-0x44",
+        "type": "bool",
+        "mask": "0x2",
+        "viaHumanManager": true,
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
+      },
       "Reputation.Current": {
         "offset": "-0x2A",
         "type": "i16",
@@ -1723,34 +1785,6 @@
       },
       "Coach.Fitness": {
         "offset": "-0xCC",
-        "type": "u8",
-        "scale": 5,
-        "maxLength": 64,
-        "verified": false
-      },
-      "Coach.GKDistribution": {
-        "offset": null,
-        "type": "u8",
-        "scale": 5,
-        "maxLength": 64,
-        "verified": false
-      },
-      "Coach.GKHandling": {
-        "offset": null,
-        "type": "u8",
-        "scale": 5,
-        "maxLength": 64,
-        "verified": false
-      },
-      "Coach.GKShotStopping": {
-        "offset": null,
-        "type": "u8",
-        "scale": 5,
-        "maxLength": 64,
-        "verified": false
-      },
-      "Coach.Mental": {
-        "offset": null,
         "type": "u8",
         "scale": 5,
         "maxLength": 64,
@@ -2383,6 +2417,33 @@
         "experimental": true,
         "verified": true
       },
+      "Manager.Unsackable": {
+        "offset": "-0x44",
+        "type": "bool",
+        "mask": "0x2",
+        "viaHumanManager": true,
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
+      },
+      "Manager.AllowSquadRegistrationAnytime": {
+        "offset": "-0x43",
+        "type": "bool",
+        "mask": "0x1",
+        "viaHumanManager": true,
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
+      },
+      "Manager.AllowSquadNumbersAnytime": {
+        "offset": "-0x43",
+        "type": "bool",
+        "mask": "0x2",
+        "viaHumanManager": true,
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
+      },
       "Finance.Balance": {
         "offset": "0xC",
         "type": "i32",
@@ -2416,6 +2477,27 @@
             "offset": "0x7D4"
           }
         ]
+      },
+      "Finance.ScoutingBudget": {
+        "offset": "0xD9C",
+        "type": "i32",
+        "path": [
+          "-0xB8"
+        ],
+        "viaHumanManager": true,
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
+      },
+      "Finance.TransferRevenueRetained": {
+        "offset": "0x7D0",
+        "type": "i32",
+        "path": [
+          "0x150"
+        ],
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
       },
       "Finance.WageBudget": {
         "offset": "0x808",

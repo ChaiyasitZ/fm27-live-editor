@@ -965,6 +965,13 @@
         "maxLength": 64,
         "verified": false
       },
+      "Manager.Unsackable": {
+        "offset": null,
+        "type": "bool",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
       "Reputation.Current": {
         "offset": null,
         "type": "i16",
@@ -1007,34 +1014,6 @@
         "maxLength": 64,
         "verified": false
       },
-      "Coach.GKDistribution": {
-        "offset": null,
-        "type": "u8",
-        "scale": 5,
-        "maxLength": 64,
-        "verified": false
-      },
-      "Coach.GKHandling": {
-        "offset": null,
-        "type": "u8",
-        "scale": 5,
-        "maxLength": 64,
-        "verified": false
-      },
-      "Coach.GKShotStopping": {
-        "offset": null,
-        "type": "u8",
-        "scale": 5,
-        "maxLength": 64,
-        "verified": false
-      },
-      "Coach.Mental": {
-        "offset": null,
-        "type": "u8",
-        "scale": 5,
-        "maxLength": 64,
-        "verified": false
-      },
       "Coach.Tactical": {
         "offset": null,
         "type": "u8",
@@ -1050,6 +1029,27 @@
         "verified": false
       },
       "Coach.WorkingWithYoungsters": {
+        "offset": null,
+        "type": "u8",
+        "scale": 5,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Goalkeeping": {
+        "offset": null,
+        "type": "u8",
+        "scale": 5,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Possession": {
+        "offset": null,
+        "type": "u8",
+        "scale": 5,
+        "maxLength": 64,
+        "verified": false
+      },
+      "SetPieces": {
         "offset": null,
         "type": "u8",
         "scale": 5,
@@ -1219,6 +1219,27 @@
         "maxLength": 64,
         "verified": false
       },
+      "Manager.Unsackable": {
+        "offset": null,
+        "type": "bool",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Manager.AllowSquadRegistrationAnytime": {
+        "offset": null,
+        "type": "bool",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Manager.AllowSquadNumbersAnytime": {
+        "offset": null,
+        "type": "bool",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
       "Finance.Balance": {
         "offset": null,
         "type": "i64",
@@ -1229,6 +1250,20 @@
       "Finance.TransferBudget": {
         "offset": null,
         "type": "i64",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Finance.ScoutingBudget": {
+        "offset": null,
+        "type": "i64",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Finance.TransferRevenueRetained": {
+        "offset": null,
+        "type": "i32",
         "scale": 1,
         "maxLength": 64,
         "verified": false

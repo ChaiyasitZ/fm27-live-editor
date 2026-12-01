@@ -4,6 +4,7 @@ using FMOpenEditor.Core.Diagnostics;
 using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Memory;
 using FMOpenEditor.Core.Model;
+using FMOpenEditor.Core.Presets;
 
 namespace FMOpenEditor.Tests;
 
@@ -684,5 +685,537 @@ public class BitFlagAndCatalogTests
         var merged = SessionStateStore.Capture(careerA, mergeUnresolvedFrom: storeA);
         Assert.Contains(merged.Watches, w => w.EntityId == playerA.Id);
         Assert.Contains(merged.Watches, w => w.EntityId == 999999);
+    }
+
+    private static string RepoFolder(string name)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, name))) dir = dir.Parent;
+        return Path.Combine(dir?.FullName ?? throw new DirectoryNotFoundException(name), name);
+    }
+
+    [Fact]
+    public void Bans_international_retirement_and_unhappiness_reasons_read_clear_and_undo()
+    {
+        var m = new FakeMemory().Map(Module, 0x1000, writable: false).Map(Heap, 0x8000);
+        nint person1 = Heap + 0x400, person2 = Heap + 0x800;
+
+        m.I64(Module + 0x800, Heap);
+        m.I64(Heap, Heap + 0x80);
+        m.I32(Heap + 8, 2);
+        m.I64(Heap + 0x80, person1);
+        m.I64(Heap + 0x88, person2);
+
+        // Clock root: day 200 of 2026 (1-based)
+        m.I16(Module + 0x900, 200);
+        m.I16(Module + 0x902, 2026);
+
+        m.I32(person1 + 0xC, 101);
+        m.I32(person2 + 0xC, 102);
+
+        // Player 1: injury/ban holder at [person1 - 0x190] with 2 active ban pointers in +0x18..+0x20.
+        nint holder1 = Heap + 0x1000, banVec1 = Heap + 0x1100;
+        m.I64(person1 - 0x190, holder1);
+        m.I64(holder1 + 0x18, banVec1);
+        m.I64(holder1 + 0x20, banVec1 + 16);
+        m.I64(holder1 + 0x28, banVec1 + 32);
+        m.I64(banVec1, Heap + 0x1200);
+        m.I64(banVec1 + 8, Heap + 0x1240);
+
+        // Player 1: retired from international football at [person1 - 0x168] + 0x34 = 1.
+        // Player 2: uncapped ([person2 - 0x168] == 0).
+        nint intl1 = Heap + 0x1400;
+        m.I64(person1 - 0x168, intl1);
+        m.Bytes(intl1 + 0x34, 1);
+
+        // Player 1: main contract at [person1 + 0xA8] with unhappiness ring buffer at [contract + 0x30]
+        // (head = 9, count = 3 -> slots 9, 0, 1; 2 active 1900-01-01 + 1 already resolved in 2026),
+        // plus secondary loan contract at [person1 + 0xB0] slot 0 with 1 active unhappiness entry.
+        nint contractMain = Heap + 0x2000, unhMain = Heap + 0x2200;
+        m.I64(person1 + 0xA8, contractMain);
+        m.Bytes(person1 - 0x1C, 5); // Morale = 5
+        m.Bytes(contractMain + 0x5A, 10);
+        m.Bytes(contractMain + 0x5C, 10);
+        m.I64(contractMain + 0x30, unhMain);
+        m.Bytes(unhMain + 0x00, 3);
+        m.Bytes(unhMain + 0x58, 9);
+
+        nint eMain0 = Heap + 0x2300, eMain1 = Heap + 0x2340, eMain2 = Heap + 0x2380;
+        m.I64(unhMain + 0x08 + 9 * 8, eMain0);
+        m.I64(unhMain + 0x08 + 0 * 8, eMain1);
+        m.I64(unhMain + 0x08 + 1 * 8, eMain2);
+        // High flag bits (0x4000) in day word must be preserved when stamping resolution date!
+        m.I16(eMain0 + 0x04, unchecked((short)(0x4000 | 1))); m.I16(eMain0 + 0x06, 1900); // active
+        m.I16(eMain1 + 0x04, 150); m.I16(eMain1 + 0x06, 2026);                             // already resolved
+        m.I16(eMain2 + 0x04, 1); m.I16(eMain2 + 0x06, 1900);                               // active
+
+        nint secTable = Heap + 0x2500, contractLoan = Heap + 0x2600, unhLoan = Heap + 0x2700, eLoan0 = Heap + 0x2800;
+        m.I64(person1 + 0xB0, secTable);
+        m.I64(secTable, contractLoan);
+        m.I64(contractLoan + 0x30, unhLoan);
+        m.Bytes(unhLoan + 0x00, 1);
+        m.Bytes(unhLoan + 0x58, 0);
+        m.I64(unhLoan + 0x08, eLoan0);
+        m.I16(eLoan0 + 0x04, 1); m.I16(eLoan0 + 0x06, 1900); // active
+
+        var def = new GameDefinition
+        {
+            DateDayBase = 1,
+            GameDateRoot = "Clock",
+            GameDate = new FieldDef { Offset = "0x0", Type = FieldType.FmDate },
+            Roots =
+            {
+                ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] },
+                ["Clock"] = new RootDef { ModuleOffset = "0x900" },
+            },
+            Collections = { ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" } },
+            Structs =
+            {
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["Morale"] = new FieldDef { Offset = "-0x1C", Type = FieldType.U8 },
+                    ["Contract.Happiness"] = new FieldDef { Offset = "0x5A", Path = ["0xA8"], Type = FieldType.I8 },
+                    ["Contract.PlayingTimeHappiness"] = new FieldDef { Offset = "0x5C", Path = ["0xA8"], Type = FieldType.I8 },
+                    ["IsBanned"] = new FieldDef { Offset = "0x18", Path = ["-0x190"], Type = FieldType.ListFlag, ElementBytes = 0 },
+                    ["IsRetiredFromInternational"] = new FieldDef { Offset = "0x34", Path = ["-0x168"], Type = FieldType.Bool },
+                    ["Contract.UnhappinessReasons"] = new FieldDef
+                    {
+                        Offset = "0x30",
+                        Path = ["0xA8"],
+                        Type = FieldType.Unhappiness,
+                        Unhappiness = new UnhappinessLayoutDef(),
+                    },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(m, def, Module, 0x1000, "test");
+        using var session = new EditorSession(db);
+        var p1 = db.Find(EntityKind.Player, 101)!;
+        var p2 = db.Find(EntityKind.Player, 102)!;
+        var presets = new PresetLibrary(RepoFolder("presets"), Path.Combine(Path.GetTempPath(), "fmoe-none"));
+
+        // 1. International retirement: retired player reads true and clears to false; uncapped player reads false safely.
+        Assert.Equal(true, session.Read(p1, "IsRetiredFromInternational"));
+        Assert.Equal(false, session.Read(p2, "IsRetiredFromInternational"));
+        db.Write(p2, "IsRetiredFromInternational", false); // safe no-op when [-0x168] is null
+        Assert.Throws<NotSupportedException>(() => db.Write(p2, "IsRetiredFromInternational", true));
+
+        session.Set(p1, "IsRetiredFromInternational", false);
+        Assert.Empty(session.Save());
+        Assert.Equal(false, session.Read(p1, "IsRetiredFromInternational"));
+        Assert.Equal(0, m.ReadByte(intl1 + 0x34));
+
+        // 2. Remove bans preset clears end = begin and Undo restores the ban vector.
+        Assert.Equal(true, session.Read(p1, "IsBanned"));
+        Assert.Equal(false, session.Read(p2, "IsBanned"));
+        PresetEngine.Apply(session, presets.Presets.Single(p => p.Name == "Remove bans"), [p1]);
+        Assert.Empty(session.Save());
+        Assert.Equal(false, session.Read(p1, "IsBanned"));
+        Assert.Equal(banVec1, m.ReadPointer(holder1 + 0x20));
+        session.UndoLastSave();
+        Assert.Equal(true, session.Read(p1, "IsBanned"));
+        Assert.Equal(banVec1 + 16, m.ReadPointer(holder1 + 0x20));
+
+        // 3. Inspire preset clears all 3 active unhappiness reasons across main + loan contracts!
+        Assert.Equal(3, session.Read(p1, "Contract.UnhappinessReasons"));
+        var inspireResult = PresetEngine.Apply(session, presets.Presets.Single(p => p.Name == "Inspire"), [p1]);
+        Assert.DoesNotContain("Unhappiness reasons", inspireResult.Skipped);
+        Assert.Empty(session.Save());
+        Assert.Equal(0, session.Read(p1, "Contract.UnhappinessReasons"));
+        Assert.Equal(20, session.Read(p1, "Morale"));
+        // Flag bit 0x4000 preserved while day becomes 200 and year becomes 2026!
+        Assert.Equal(0x4000 | 200, m.ReadUInt16(eMain0 + 0x04));
+        Assert.Equal(2026, m.ReadUInt16(eMain0 + 0x06));
+        Assert.Equal(150, m.ReadUInt16(eMain1 + 0x04)); // previously resolved entry untouched
+        Assert.Equal(2026, m.ReadUInt16(eLoan0 + 0x06));
+
+        session.UndoLastSave();
+        Assert.Equal(3, session.Read(p1, "Contract.UnhappinessReasons"));
+    }
+
+    [Fact]
+    public void Person_relations_read_update_append_via_donor_and_remove_cleanly()
+    {
+        var m = new FakeMemory().Map(Module, 0x1000, writable: false).Map(Heap, 0x8000);
+        nint p1 = Heap + 0x300, p2 = Heap + 0x500;
+        nint club1 = Heap + 0x700, club2 = Heap + 0x800;
+        nint nation1 = Heap + 0x900, nation2 = Heap + 0xA00;
+
+        m.I64(Module + 0x800, Heap);
+        m.I64(Heap, Heap + 0x40);
+        m.I32(Heap + 8, 2);
+        m.I64(Heap + 0x40, p1);
+        m.I64(Heap + 0x48, p2);
+
+        m.I64(Module + 0x810, Heap + 0x80);
+        m.I64(Heap + 0x80, Heap + 0xC0);
+        m.I32(Heap + 0x88, 2);
+        m.I64(Heap + 0xC0, club1);
+        m.I64(Heap + 0xC8, club2);
+
+        m.I64(Module + 0x820, Heap + 0x100);
+        m.I64(Heap + 0x100, Heap + 0x140);
+        m.I32(Heap + 0x108, 2);
+        m.I64(Heap + 0x140, nation1);
+        m.I64(Heap + 0x148, nation2);
+
+        m.I32(p1 + 0xC, 1); m.I64(p1 + 0x68, nation1); m.I64(p1 + 0xA8, club1);
+        m.I32(p2 + 0xC, 2); m.I64(p2 + 0x68, nation2); m.I64(p2 + 0xA8, club2);
+        m.I32(club1 + 0xC, 501); m.I32(club2 + 0xC, 502);
+        m.I32(nation1 + 0xC, 801); m.I32(nation2 + 0xC, 802);
+
+        // Player 1 starts with a full 1-entry vector (count = 1, cap = 1, non-zero byte right after cap so block slack is unavailable):
+        // Entry 0: TrainedInNation (kind 70) -> nation2.
+        nint relHolder1 = Heap + 0x2000, buf1 = Heap + 0x2100;
+        m.I64(p1 + 0x78, relHolder1);
+        m.I64(relHolder1 + 0x00, buf1);
+        m.I64(relHolder1 + 0x08, buf1 + 16);
+        m.I64(relHolder1 + 0x10, buf1 + 16);
+        m.I64(buf1, nation2);
+        m.Bytes(buf1 + 8, 0, 0, 8, 70, 1, 0, 0x00, 0xFF);
+        m.Bytes(buf1 + 16, 0xAA); // block slack occupied -> forces donor swap on append!
+
+        // Player 2 (donor): count = 1, cap = 4 (plenty of room to swap with Player 1!).
+        nint relHolder2 = Heap + 0x3000, buf2 = Heap + 0x3100;
+        m.I64(p2 + 0x78, relHolder2);
+        m.I64(relHolder2 + 0x00, buf2);
+        m.I64(relHolder2 + 0x08, buf2 + 16);
+        m.I64(relHolder2 + 0x10, buf2 + 64);
+        m.I64(buf2, club2);
+        m.Bytes(buf2 + 8, 0, 0, 1, 72, 1, 0, 0x00, 0xFF);
+
+        RelationEntryDef Rel(int cat, int kind, int p1v, int p2v) => new()
+        {
+            Category = cat,
+            Kind = kind,
+            Param1 = p1v,
+            Param2 = p2v,
+            Donors = "Player",
+            BlockSizes = [32, 48, 64, 80, 96],
+        };
+
+        var def = new GameDefinition
+        {
+            Roots =
+            {
+                ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] },
+                ["Clubs"] = new RootDef { ModuleOffset = "0x810", Deref = ["0x0"] },
+                ["Nations"] = new RootDef { ModuleOffset = "0x820", Deref = ["0x0"] },
+            },
+            Collections =
+            {
+                ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+                ["Club"] = new CollectionDef { Root = "Clubs", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+                ["Nation"] = new CollectionDef { Root = "Nations", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+            },
+            Structs =
+            {
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["Nation"] = new FieldDef { Offset = "0x68", Type = FieldType.EntityPtr },
+                    ["Contract.Club"] = new FieldDef { Offset = "0xA8", Type = FieldType.EntityPtr },
+                    ["SecondNation"] = new FieldDef { Offset = "0x0", Path = ["0x78"], Type = FieldType.EntityPtr, Relation = Rel(8, 9, 100, 80) },
+                    ["TrainedAtClub"] = new FieldDef { Offset = "0x0", Path = ["0x78"], Type = FieldType.EntityPtr, Relation = Rel(1, 72, 1, 0) },
+                    ["TrainedInNation"] = new FieldDef { Offset = "0x0", Path = ["0x78"], Type = FieldType.EntityPtr, Relation = Rel(8, 70, 1, 0) },
+                },
+                ["Club"] = new() { ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 } },
+                ["Nation"] = new() { ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 } },
+            },
+        };
+
+        using var db = new LiveDatabase(m, def, Module, 0x1000, "test");
+        using var session = new EditorSession(db);
+        var player1 = db.Find(EntityKind.Player, 1)!;
+        var player2 = db.Find(EntityKind.Player, 2)!;
+        var presets = new PresetLibrary(RepoFolder("presets"), Path.Combine(Path.GetTempPath(), "fmoe-none"));
+
+        Assert.Equal(802, session.Read(player1, "TrainedInNation"));
+        Assert.Null(session.Read(player1, "TrainedAtClub"));
+        Assert.Null(session.Read(player1, "SecondNation"));
+        Assert.Equal(502, session.Read(player2, "TrainedAtClub"));
+
+        // 1. Trained in nation preset updates existing kind 70 entry in place (802 -> 801).
+        PresetEngine.Apply(session, presets.Presets.Single(p => p.Name == "Trained in nation"), [player1]);
+        // 2. Trained at current club preset appends kind 72 by borrowing Player 2's 4-slot buffer!
+        PresetEngine.Apply(session, presets.Presets.Single(p => p.Name == "Trained at current club"), [player1]);
+        // 3. Setting SecondNation appends kind 9 into the newly borrowed spare capacity!
+        session.Set(player1, "SecondNation", 802);
+        Assert.Empty(session.Save());
+
+        Assert.Equal(801, session.Read(player1, "TrainedInNation"));
+        Assert.Equal(501, session.Read(player1, "TrainedAtClub"));
+        Assert.Equal(802, session.Read(player1, "SecondNation"));
+        // Donor Player 2's own relation was preserved intact in Player 1's old 1-slot buffer!
+        Assert.Equal(502, session.Read(player2, "TrainedAtClub"));
+
+        // 4. Clearing SecondNation shifts entries and removes kind 9 cleanly.
+        session.Set(player1, "SecondNation", null);
+        Assert.Empty(session.Save());
+        Assert.Null(session.Read(player1, "SecondNation"));
+        Assert.Equal(501, session.Read(player1, "TrainedAtClub"));
+        Assert.Equal(801, session.Read(player1, "TrainedInNation"));
+    }
+
+    [Fact]
+    public void Fm27_definition_maps_set_a_fields_and_staff_coaching_has_zero_unmapped_fields()
+    {
+        var def = GameDefinition.Load(Path.Combine(RepoFolder("definitions"), "fm27-27.0.1.json"));
+        var playerFields = def.Structs["Player"];
+        foreach (var key in new[] { "SecondNation", "TrainedAtClub", "TrainedInNation", "IsBanned", "IsRetiredFromInternational", "Contract.UnhappinessReasons" })
+            Assert.True(playerFields[key].IsMapped, $"Expected Player.{key} to be mapped in fm27-27.0.1.json");
+
+        var staffFields = def.Structs["Staff"];
+        foreach (var prop in PropertyCatalog.For(EntityKind.Staff).Where(p => !p.IsDerived))
+            Assert.True(staffFields.TryGetValue(prop.Key, out var f) && f.IsMapped, $"Expected Staff.{prop.Key} to be mapped in fm27-27.0.1.json");
+
+        var coachingKeys = PropertyCatalog.For(EntityKind.Staff).Where(p => p.Category == "Coaching").Select(p => p.Key).ToHashSet();
+        Assert.Contains("Goalkeeping", coachingKeys);
+        Assert.Contains("Possession", coachingKeys);
+        Assert.Contains("SetPieces", coachingKeys);
+        Assert.DoesNotContain("Coach.GKDistribution", coachingKeys);
+    }
+
+    [Fact]
+    public void Fm27_definition_maps_set_b_fields_and_human_only_flags()
+    {
+        var def = GameDefinition.Load(Path.Combine(RepoFolder("definitions"), "fm27-27.0.1.json"));
+        var clubFields = def.Structs["Club"];
+        foreach (var key in new[]
+        {
+            "Manager.Unsackable",
+            "Manager.AllowSquadRegistrationAnytime",
+            "Manager.AllowSquadNumbersAnytime",
+            "Finance.ScoutingBudget",
+            "Finance.TransferRevenueRetained",
+        })
+        {
+            Assert.True(clubFields.TryGetValue(key, out var f) && f.IsMapped && f.Verified,
+                $"Expected Club.{key} to be mapped and verified in fm27-27.0.1.json");
+        }
+
+        Assert.True(clubFields["Manager.Unsackable"].ViaHumanManager);
+        Assert.True(clubFields["Manager.AllowSquadRegistrationAnytime"].ViaHumanManager);
+        Assert.True(clubFields["Manager.AllowSquadNumbersAnytime"].ViaHumanManager);
+        Assert.True(clubFields["Finance.ScoutingBudget"].ViaHumanManager);
+        Assert.False(clubFields["Finance.TransferRevenueRetained"].ViaHumanManager);
+
+        var staffFields = def.Structs["Staff"];
+        Assert.True(staffFields.TryGetValue("Manager.Unsackable", out var sf) && sf.IsMapped && sf.Verified && sf.ViaHumanManager);
+    }
+
+    [Fact]
+    public void Human_manager_flags_and_scouting_budget_read_write_only_for_human_club_and_manager()
+    {
+        var mem = new FakeMemory()
+            .Map(Module, 0x10000, writable: false)
+            .Map(Heap, 0x10000);
+
+        nint AddRttiClass(string mangled, int offset, int objOffset)
+        {
+            var td = Module + offset;
+            mem.I64(td, Module + 0x9000);
+            mem.Bytes(td + 16, System.Text.Encoding.ASCII.GetBytes(mangled + "\0"));
+
+            var col = Module + offset + 0x100;
+            mem.I32(col, 1);
+            mem.I32(col + 4, objOffset);
+            mem.I32(col + 8, 0);
+            mem.I32(col + 12, offset);
+            mem.I32(col + 16, 0x3000);
+            mem.I32(col + 20, offset + 0x100);
+
+            mem.I64(Module + offset + 0x200, col);
+            var vtable = Module + offset + 0x208;
+            mem.I64(vtable, Module + 0x5000);
+            return vtable;
+        }
+
+        var clubVt = AddRttiClass(".?AVCLUB@db@@", 0x1000, 0x0);
+        var humanVt = AddRttiClass(".?AVHUMAN_NON_PLAYER@db@@", 0x1400, 0x440);
+        var aiStaffVt = AddRttiClass(".?AVACTUAL_NON_PLAYER@db@@", 0x1800, 0x100);
+
+        // Two clubs: Human Club (id 10) and AI Club (id 20).
+        nint humanClub = Heap + 0x0800, aiClub = Heap + 0x0C00;
+        nint humanFin = Heap + 0x2000, aiFin = Heap + 0x2800;
+        mem.I64(humanClub, clubVt);
+        mem.I32(humanClub + 0xC, 10);
+        mem.I64(humanClub + 0x150, humanFin);
+        mem.I32(humanFin + 0x7D0, 75);
+
+        mem.I64(aiClub, clubVt);
+        mem.I32(aiClub + 0xC, 20);
+        mem.I64(aiClub + 0x150, aiFin);
+        mem.I32(aiFin + 0x7D0, 40);
+
+        // Human manager: object start + 0x440 = person base.
+        nint humanObj = Heap + 0x3000, humanPerson = humanObj + 0x440;
+        nint humanFinanceHelper = Heap + 0x4000;
+        mem.I64(humanPerson, humanVt);
+        mem.I32(humanPerson + 0xC, 1001);
+        mem.I64(humanPerson + 0xA8, humanClub);
+        mem.Bytes(humanPerson - 0x44, 0b0000_0100); // neighbor bit 0x4 must stay untouched
+        mem.Bytes(humanPerson - 0x43, 0b0000_0001); // squad registration = true, squad numbers = false
+        mem.I64(humanPerson - 0xB8, humanFinanceHelper);
+        mem.I32(humanFinanceHelper + 0xD9C, 250_000);
+
+        // AI staff: object start + 0x100 = person base, with canary bytes at person - 0x44..-0x43.
+        nint aiStaffObj = Heap + 0x5000, aiStaffPerson = aiStaffObj + 0x100;
+        nint aiStaffBogusHelper = Heap + 0x6000;
+        mem.I64(aiStaffPerson, aiStaffVt);
+        mem.I32(aiStaffPerson + 0xC, 2002);
+        mem.I64(aiStaffPerson + 0xA8, aiClub);
+        mem.Bytes(aiStaffPerson - 0x44, 0x5A, 0xA5);
+        mem.I64(aiStaffPerson - 0xB8, aiStaffBogusHelper);
+        mem.I32(aiStaffBogusHelper + 0xD9C, 999_999);
+
+        var def = new GameDefinition
+        {
+            Collections =
+            {
+                ["Club"] = new CollectionDef
+                {
+                    Layout = CollectionLayout.RttiInstances,
+                    Classes = [new RttiSourceDef { Class = "db::CLUB", VtableOffset = "0x0" }],
+                },
+                ["Staff"] = new CollectionDef
+                {
+                    Layout = CollectionLayout.RttiInstances,
+                    Classes =
+                    [
+                        new RttiSourceDef { Class = "db::ACTUAL_NON_PLAYER", VtableOffset = "0x100" },
+                        new RttiSourceDef { Class = "db::HUMAN_NON_PLAYER", VtableOffset = "0x440", Human = true },
+                    ],
+                },
+            },
+            Structs =
+            {
+                ["Staff"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["Contract.Club"] = new FieldDef { Offset = "0xA8", Type = FieldType.EntityPtr },
+                    ["Manager.Unsackable"] = new FieldDef { Offset = "-0x44", Type = FieldType.Bool, Mask = "0x2", ViaHumanManager = true },
+                },
+                ["Club"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["Manager.Unsackable"] = new FieldDef { Offset = "-0x44", Type = FieldType.Bool, Mask = "0x2", ViaHumanManager = true },
+                    ["Manager.AllowSquadRegistrationAnytime"] = new FieldDef { Offset = "-0x43", Type = FieldType.Bool, Mask = "0x1", ViaHumanManager = true },
+                    ["Manager.AllowSquadNumbersAnytime"] = new FieldDef { Offset = "-0x43", Type = FieldType.Bool, Mask = "0x2", ViaHumanManager = true },
+                    ["Finance.ScoutingBudget"] = new FieldDef { Offset = "0xD9C", Path = ["-0xB8"], Type = FieldType.I32, ViaHumanManager = true },
+                    ["Finance.TransferRevenueRetained"] = new FieldDef { Offset = "0x7D0", Path = ["0x150"], Type = FieldType.I32 },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(mem, def, Module, 0x10000, "test");
+        using var session = new EditorSession(db);
+
+        var cHuman = db.Find(EntityKind.Club, 10)!;
+        var cAi = db.Find(EntityKind.Club, 20)!;
+        var sHuman = db.Find(EntityKind.Staff, 1001)!;
+        var sAi = db.Find(EntityKind.Staff, 2002)!;
+
+        // Reads on human club and human manager succeed; AI club & AI staff return null.
+        Assert.Equal(false, session.Read(cHuman, "Manager.Unsackable"));
+        Assert.Equal(true, session.Read(cHuman, "Manager.AllowSquadRegistrationAnytime"));
+        Assert.Equal(false, session.Read(cHuman, "Manager.AllowSquadNumbersAnytime"));
+        Assert.Equal(250_000L, session.Read(cHuman, "Finance.ScoutingBudget"));
+        Assert.Equal(75, session.Read(cHuman, "Finance.TransferRevenueRetained"));
+        Assert.Equal(false, session.Read(sHuman, "Manager.Unsackable"));
+
+        Assert.Null(session.Read(cAi, "Manager.Unsackable"));
+        Assert.Null(session.Read(cAi, "Manager.AllowSquadRegistrationAnytime"));
+        Assert.Null(session.Read(cAi, "Manager.AllowSquadNumbersAnytime"));
+        Assert.Null(session.Read(cAi, "Finance.ScoutingBudget"));
+        Assert.Equal(40, session.Read(cAi, "Finance.TransferRevenueRetained"));
+        Assert.Null(session.Read(sAi, "Manager.Unsackable"));
+
+        // Writing to human-only fields on AI club/staff is refused without touching canary bytes.
+        Assert.Throws<NotSupportedException>(() => db.Write(cAi, "Manager.Unsackable", true));
+        Assert.Throws<NotSupportedException>(() => db.Write(cAi, "Finance.ScoutingBudget", 100_000L));
+        Assert.Throws<NotSupportedException>(() => db.Write(sAi, "Manager.Unsackable", true));
+        Assert.Equal(0x5A, mem.ReadByte(aiStaffPerson - 0x44));
+        Assert.Equal(0xA5, mem.ReadByte(aiStaffPerson - 0x43));
+
+        // Edit human club & transfer retained % on AI club via EditorSession and verify bit preservation & undo.
+        session.Set(cHuman, "Manager.Unsackable", true);
+        session.Set(cHuman, "Manager.AllowSquadNumbersAnytime", true);
+        session.Set(cHuman, "Finance.ScoutingBudget", 1_200_000L);
+        session.Set(cAi, "Finance.TransferRevenueRetained", 100);
+        Assert.Empty(session.Save());
+
+        Assert.Equal(0b0000_0110, mem.ReadByte(humanPerson - 0x44));
+        Assert.Equal(0b0000_0011, mem.ReadByte(humanPerson - 0x43));
+        Assert.Equal(true, session.Read(sHuman, "Manager.Unsackable"));
+        Assert.Equal(1_200_000, mem.ReadInt32(humanFinanceHelper + 0xD9C));
+        Assert.Equal(100, mem.ReadInt32(aiFin + 0x7D0));
+
+        session.UndoLastSave();
+        Assert.Equal(false, session.Read(cHuman, "Manager.Unsackable"));
+        Assert.Equal(false, session.Read(cHuman, "Manager.AllowSquadNumbersAnytime"));
+        Assert.Equal(250_000L, session.Read(cHuman, "Finance.ScoutingBudget"));
+        Assert.Equal(40, session.Read(cAi, "Finance.TransferRevenueRetained"));
+    }
+
+    [Fact]
+    public void Club_squad_and_rules_presets_apply_across_squad_and_unlock_rules()
+    {
+        IGameDatabase db = new DemoDatabase(seed: 27);
+        using var session = new EditorSession(db);
+        var presets = new PresetLibrary(RepoFolder("presets"), Path.Combine(Path.GetTempPath(), "fmoe-none"));
+
+        var targetClub = db.GetAll(EntityKind.Club)[0];
+        var otherClub = db.GetAll(EntityKind.Club)[1];
+        var targetSquad = db.GetClubPlayers(targetClub);
+        var otherPlayer = db.GetClubPlayers(otherClub)[0];
+        Assert.NotEmpty(targetSquad);
+
+        foreach (var p in targetSquad)
+        {
+            db.Write(p, "Condition", 5000);
+            db.Write(p, "MatchSharpness", 4000);
+            db.Write(p, "Jadedness", 2000);
+            db.Write(p, "IsInjured", true);
+            db.Write(p, "IsBanned", true);
+            db.Write(p, "Morale", 3);
+            db.Write(p, "Contract.Happiness", 10);
+            db.Write(p, "Contract.PlayingTimeHappiness", 15);
+            db.Write(p, "Contract.UnhappinessReasons", 2);
+        }
+        db.Write(otherPlayer, "IsBanned", true);
+        db.Write(targetClub, "TeamCohesion", 40);
+        db.Write(targetClub, "TacticalFamiliarity", 50);
+        db.Write(targetClub, "Finance.TransferRevenueRetained", 30);
+
+        PresetEngine.Apply(session, presets.Presets.Single(p => p.Name == "Heal squad"), [targetClub]);
+        PresetEngine.Apply(session, presets.Presets.Single(p => p.Name == "Inspire squad"), [targetClub]);
+        PresetEngine.Apply(session, presets.Presets.Single(p => p.Name == "Remove squad bans"), [targetClub]);
+        PresetEngine.Apply(session, presets.Presets.Single(p => p.Name == "Unlock club & manager rules"), [targetClub]);
+        PresetEngine.Apply(session, presets.Presets.Single(p => p.Name == "Rich owner"), [targetClub]);
+        Assert.Empty(session.Save());
+
+        foreach (var p in targetSquad)
+        {
+            Assert.Equal(10000, session.Read(p, "Condition"));
+            Assert.Equal(10000, session.Read(p, "MatchSharpness"));
+            Assert.Equal(0, session.Read(p, "Jadedness"));
+            Assert.Equal(false, session.Read(p, "IsInjured"));
+            Assert.Equal(false, session.Read(p, "IsBanned"));
+            Assert.Equal(20, session.Read(p, "Morale"));
+            Assert.Equal(100, session.Read(p, "Contract.Happiness"));
+            Assert.Equal(100, session.Read(p, "Contract.PlayingTimeHappiness"));
+            Assert.Equal(0, session.Read(p, "Contract.UnhappinessReasons"));
+        }
+
+        Assert.Equal(true, session.Read(otherPlayer, "IsBanned"));
+        Assert.Equal(100, session.Read(targetClub, "TeamCohesion"));
+        Assert.Equal(100, session.Read(targetClub, "TacticalFamiliarity"));
+        Assert.Equal(true, session.Read(targetClub, "Manager.Unsackable"));
+        Assert.Equal(true, session.Read(targetClub, "Manager.AllowSquadRegistrationAnytime"));
+        Assert.Equal(true, session.Read(targetClub, "Manager.AllowSquadNumbersAnytime"));
+        Assert.Equal(100, session.Read(targetClub, "Finance.TransferRevenueRetained"));
     }
 }

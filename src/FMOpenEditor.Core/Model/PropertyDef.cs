@@ -39,6 +39,9 @@ public sealed record PropertyDef(string Key, string Label, string Category, Valu
     /// <summary>Part of the attribute set that Freeze / Only-up and Compare work on.</summary>
     public bool IsAttribute { get; init; }
 
+    /// <summary>Hide this field in the entity editor when its current value reads as null (for example, human-manager-only fields on AI clubs or AI staff).</summary>
+    public bool HideWhenNull { get; init; }
+
     public string? Description { get; init; }
 
     public bool IsNumeric => Kind is ValueKind.Integer or ValueKind.Money or ValueKind.Decimal;

@@ -575,10 +575,83 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         return true;
     }
 
+    private Entity? ResolveHumanManager(Entity entity)
+    {
+        var humans = _snapshot.HumanManagers;
+        if (humans.Count == 0) return null;
+        if (entity.Kind == EntityKind.Staff)
+        {
+            foreach (var h in humans)
+                if (h.Address == entity.Address) return h;
+            return null;
+        }
+        if (entity.Kind == EntityKind.Club && Supports(EntityKind.Staff, "Contract.Club"))
+        {
+            foreach (var h in humans)
+            {
+                try
+                {
+                    if (Read(h, "Contract.Club") is int clubId && clubId == entity.Id)
+                        return h;
+                }
+                catch { }
+            }
+        }
+        return null;
+    }
+
+    public IReadOnlyList<Entity> GetClubPlayers(Entity club)
+    {
+        if (club.Kind != EntityKind.Club) return [];
+        if (Field(EntityKind.Player, "Contract.Club")?.Members is { Siblings: { } siblings, List: { } list })
+        {
+            var teams = ReadPointerList(club.Address + (nint)GameDefinition.ParseOffset(siblings));
+            if (teams.Count > 0)
+            {
+                var listOffset = (nint)GameDefinition.ParseOffset(list);
+                var seen = new HashSet<int>();
+                var players = new List<Entity>();
+                foreach (var team in teams)
+                {
+                    if (team == 0) continue;
+                    foreach (var ptr in ReadPointerList(team + listOffset))
+                    {
+                        var resolved = _snapshot.PersonByObjectStart.TryGetValue(ptr, out var personAddr) ? personAddr : ptr;
+                        if (_snapshot.ByAddress.TryGetValue(resolved, out var player)
+                            && player.Kind == EntityKind.Player
+                            && seen.Add(player.Id))
+                        {
+                            players.Add(player);
+                        }
+                    }
+                }
+                if (players.Count > 0) return players;
+            }
+        }
+        if (!Supports(EntityKind.Player, "Contract.Club")) return [];
+        var fallback = new List<Entity>();
+        foreach (var player in GetAll(EntityKind.Player))
+        {
+            try
+            {
+                if (Read(player, "Contract.Club") is int cid && cid == club.Id)
+                    fallback.Add(player);
+            }
+            catch { }
+        }
+        return fallback;
+    }
+
     public object? Read(Entity entity, string key)
     {
         var field = Field(entity.Kind, key) ?? throw new NotSupportedException($"{entity.Kind}.{key} is not mapped for {_def.Version}.");
-        return ReadField(entity.Address, field, PropertyCatalog.Get(entity.Kind, key).Kind);
+        var recordBase = entity.Address;
+        if (field.ViaHumanManager)
+        {
+            if (ResolveHumanManager(entity) is not { } human) return null;
+            recordBase = human.Address;
+        }
+        return ReadField(recordBase, field, PropertyCatalog.Get(entity.Kind, key).Kind);
     }
 
     public void Write(Entity entity, string key, object? value)
@@ -589,6 +662,14 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         if (field.ReadOnly) throw new NotSupportedException($"{prop.Label} can be read but not changed in this version.");
         if (IsStale) throw new StaleDataException();
         EnsureEntityIdentity(entity);
+        var recordBase = entity.Address;
+        if (field.ViaHumanManager)
+        {
+            var human = ResolveHumanManager(entity)
+                ?? throw new NotSupportedException($"{prop.Label} is only available for a human manager or a human-managed club.");
+            if (human.Address != entity.Address) EnsureEntityIdentity(human);
+            recordBase = human.Address;
+        }
         if (field is { Type: FieldType.EntityPtr, StoreAt: not null })
         {
             // A move, which may start from no contract at all (a free agent).
@@ -599,6 +680,16 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         {
             if (value is not null && Values.ToDouble(value) != 0)
                 throw new NotSupportedException($"{prop.Label} can be cleared but not set.");
+            if (field.ElementBytes <= 0)
+            {
+                if (FieldAddress(entity.Address, field) is { } vecAddr)
+                {
+                    var begin = _memory.ReadPointer(vecAddr);
+                    var end = _memory.ReadPointer(vecAddr + 8);
+                    if (begin != 0 && end > begin) Put(vecAddr + 8, BitConverter.GetBytes((long)begin));
+                }
+                return;
+            }
             var zeros = new byte[field.ElementBytes];
             foreach (var element in ListElements(entity.Address, field))
                 Put(element + (nint)GameDefinition.ParseOffset(field.ElementOffset!), zeros);
@@ -614,8 +705,21 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
             WriteTacticalFamiliarity(entity, field, prop, value);
             return;
         }
-        var addr = FieldAddress(entity.Address, field)
-                   ?? throw new NotSupportedException($"{prop.Label} is empty for this record, so there is nothing to edit in place.");
+        if (field.Type == FieldType.Unhappiness)
+        {
+            WriteUnhappiness(entity, field, prop, value);
+            return;
+        }
+        if (field is { Type: FieldType.EntityPtr, Relation: { } rel })
+        {
+            WriteRelation(entity, field, rel, prop, value);
+            return;
+        }
+        if (FieldAddress(recordBase, field) is not { } addr)
+        {
+            if (field.Type == FieldType.Bool && (value is null || Values.ToDouble(value) == 0)) return;
+            throw new NotSupportedException($"{prop.Label} is empty for this record, so there is nothing to edit in place.");
+        }
         if (field.ListEntry is { } entry)
         {
             WriteEntry(addr, field, entry, prop, value);
@@ -694,7 +798,7 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
                 WriteNumber(addr, field, scaled);
                 foreach (var also in field.AlsoStoreAt ?? [])
                 {
-                    if (Locate(entity.Address, also) is { } alsoAddr)
+                    if (Locate(recordBase, also) is { } alsoAddr)
                         WriteNumber(alsoAddr, field, scaled);
                 }
                 break;
@@ -944,12 +1048,16 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
     {
         if (field.Type == FieldType.ListFlag)
         {
+            var elements = ListElements(recordBase, field);
+            if (field.ElementBytes <= 0) return elements.Count > 0;
             var at = field.ParsedElementOffset;
-            return ListElements(recordBase, field).Any(e => _memory.ReadBytes(e + at, field.ElementBytes).Any(b => b != 0));
+            return elements.Any(e => _memory.ReadBytes(e + at, field.ElementBytes).Any(b => b != 0));
         }
         if (field.Type == FieldType.TeamCohesion) return ReadTeamCohesion(recordBase, field);
         if (field.Type == FieldType.TacticalFamiliarity) return ReadTacticalFamiliarity(recordBase, field);
-        if (FieldAddress(recordBase, field) is not { } addr) return null;
+        if (field.Type == FieldType.Unhappiness) return ReadUnhappiness(recordBase, field);
+        if (FieldAddress(recordBase, field) is not { } addr) return field.Type == FieldType.Bool ? false : null;
+        if (field.Relation is { } rel) return ReadRelation(addr, rel);
         if (field.ListEntry is { } entry) return ReadEntry(addr, field, entry, kind);
         var hint = field.ParsedPath.Length == 0 ? recordBase : 0;
         switch (field.Type)
