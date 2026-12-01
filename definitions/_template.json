@@ -1240,6 +1240,13 @@
         "maxLength": 64,
         "verified": false
       },
+      "AllowLicensedKits": {
+        "offset": null,
+        "type": "bool",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
       "Finance.Balance": {
         "offset": null,
         "type": "i64",
@@ -1264,6 +1271,27 @@
       "Finance.TransferRevenueRetained": {
         "offset": null,
         "type": "i32",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Finance.MinTransferBudget": {
+        "offset": null,
+        "type": "i64",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Finance.CurrentWageBill": {
+        "offset": null,
+        "type": "i64",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false
+      },
+      "Finance.SugarDaddy": {
+        "offset": null,
+        "type": "u8",
         "scale": 1,
         "maxLength": 64,
         "verified": false

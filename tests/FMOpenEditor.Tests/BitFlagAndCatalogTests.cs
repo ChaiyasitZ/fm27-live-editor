@@ -1218,4 +1218,133 @@ public class BitFlagAndCatalogTests
         Assert.Equal(true, session.Read(targetClub, "Manager.AllowSquadNumbersAnytime"));
         Assert.Equal(100, session.Read(targetClub, "Finance.TransferRevenueRetained"));
     }
+
+    [Fact]
+    public void Session_discard_single_change_and_derived_position_rca_work()
+    {
+        var db = new DemoDatabase(seed: 27);
+        using var session = new EditorSession(db);
+        var player = db.GetAll(EntityKind.Player)[0];
+        var originalMorale = session.Read(player, "Morale");
+
+        // BestPosition and RecommendedAbility resolve cleanly on players.
+        Assert.True(session.IsSupported(EntityKind.Player, "BestPosition"));
+        var bestPos = Assert.IsType<string>(session.Read(player, "BestPosition"));
+        Assert.False(string.IsNullOrWhiteSpace(bestPos));
+        var rca = session.RecommendedAbility(player);
+        Assert.InRange(rca!.Value, 1, 200);
+
+        // Changing a position updates BestPosition immediately.
+        foreach (var pos in PropertyCatalog.PlayerPositions)
+            session.Set(player, "Pos." + pos, pos == "MC" ? 20 : 1);
+        Assert.Equal("MC", session.Read(player, "BestPosition"));
+
+        // Per-change Discard removes only Morale while leaving position changes staged.
+        session.Set(player, "Morale", 1);
+        Assert.True(session.Changes.IsPending(player, "Morale"));
+        Assert.True(session.Discard(player, "Morale"));
+        Assert.False(session.Changes.IsPending(player, "Morale"));
+        Assert.Equal(originalMorale, session.Read(player, "Morale"));
+        Assert.True(session.Changes.IsPending(player, "Pos.MC"));
+    }
+
+    [Fact]
+    public void Fm27_definition_maps_group_3_club_fields()
+    {
+        var def = GameDefinition.Load(Path.Combine(RepoFolder("definitions"), "fm27-27.0.1.json"));
+        var clubFields = def.Structs["Club"];
+        foreach (var key in new[]
+        {
+            "AllowLicensedKits",
+            "Finance.MinTransferBudget",
+            "Finance.CurrentWageBill",
+            "Finance.SugarDaddy",
+            "Finance.EmbargoStart",
+            "Finance.EmbargoEnd",
+            "Finance.EmbargoAppeal",
+        })
+        {
+            Assert.True(clubFields.TryGetValue(key, out var f) && f.IsMapped && f.Verified,
+                $"Expected Club.{key} to be mapped and verified in fm27-27.0.1.json");
+        }
+        Assert.True(clubFields["Finance.CurrentWageBill"].ReadOnly);
+    }
+
+    [Fact]
+    public void Club_group_3_fields_and_remove_transfer_embargo_preset_work_and_undo()
+    {
+        var mem = new FakeMemory().Map(Module, 0x1000, writable: false).Map(Heap, 0x4000);
+        nint club = Heap + 0x200, teamVec = Heap + 0x400, team = Heap + 0x500, fin = Heap + 0x800;
+
+        mem.I64(Module + 0x800, Heap);
+        mem.I64(Heap, Heap + 0x80);
+        mem.I32(Heap + 8, 1);
+        mem.I64(Heap + 0x80, club);
+
+        mem.I32(club + 0xC, 77);
+        mem.I64(club + 0x18, teamVec);
+        mem.I64(club + 0x20, teamVec + 8);
+        mem.I64(teamVec, team);
+        mem.Bytes(team + 0x2E, 0b0000_0100); // neighbor bit 0x4 must stay intact when toggling 0x8
+
+        mem.I64(club + 0x150, fin);
+        mem.I16(fin + 0x24, 10); mem.I16(fin + 0x26, 2026);   // EmbargoStart
+        mem.I16(fin + 0x28, 200); mem.I16(fin + 0x2A, 2026);  // EmbargoEnd
+        mem.I16(fin + 0x2C, 120); mem.I16(fin + 0x2E, 2026);  // EmbargoAppeal
+        mem.Bytes(fin + 0x34, 0);                             // SugarDaddy = None
+        mem.I32(fin + 0x7CC, 2_000_000);                      // MinTransferBudget
+        mem.I32(fin + 0x814, 150_000);                        // CurrentWageBill (ReadOnly)
+
+        var def = new GameDefinition
+        {
+            DateDayBase = 1,
+            Roots = { ["Clubs"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] } },
+            Collections = { ["Club"] = new CollectionDef { Root = "Clubs", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" } },
+            Structs =
+            {
+                ["Club"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["AllowLicensedKits"] = new FieldDef { Offset = "0x2E", Path = ["0x18", "0x0"], Type = FieldType.Bool, Mask = "0x8" },
+                    ["Finance.SugarDaddy"] = new FieldDef { Offset = "0x34", Path = ["0x150"], Type = FieldType.U8 },
+                    ["Finance.MinTransferBudget"] = new FieldDef { Offset = "0x7CC", Path = ["0x150"], Type = FieldType.I32 },
+                    ["Finance.CurrentWageBill"] = new FieldDef { Offset = "0x814", Path = ["0x150"], Type = FieldType.I32, ReadOnly = true },
+                    ["Finance.EmbargoStart"] = new FieldDef { Offset = "0x24", Path = ["0x150"], Type = FieldType.FmDate },
+                    ["Finance.EmbargoEnd"] = new FieldDef { Offset = "0x28", Path = ["0x150"], Type = FieldType.FmDate },
+                    ["Finance.EmbargoAppeal"] = new FieldDef { Offset = "0x2C", Path = ["0x150"], Type = FieldType.FmDate },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(mem, def, Module, 0x1000, "test");
+        using var session = new EditorSession(db);
+        var target = Assert.Single(db.GetAll(EntityKind.Club));
+        var presets = new PresetLibrary(RepoFolder("presets"), Path.Combine(Path.GetTempPath(), "fmoe-none"));
+
+        Assert.Equal(false, session.Read(target, "AllowLicensedKits"));
+        Assert.Equal(0, session.Read(target, "Finance.SugarDaddy"));
+        Assert.Equal(2_000_000L, session.Read(target, "Finance.MinTransferBudget"));
+        Assert.Equal(150_000L, session.Read(target, "Finance.CurrentWageBill"));
+        Assert.False(session.CanEdit(EntityKind.Club, "Finance.CurrentWageBill"));
+        Assert.Throws<NotSupportedException>(() => db.Write(target, "Finance.CurrentWageBill", 0L));
+
+        session.Set(target, "AllowLicensedKits", true);
+        session.Set(target, "Finance.SugarDaddy", 1); // Foreground
+        session.Set(target, "Finance.MinTransferBudget", 25_000_000L);
+        PresetEngine.Apply(session, presets.Presets.Single(p => p.Name == "Remove transfer embargo"), [target]);
+        Assert.Empty(session.Save());
+
+        Assert.Equal(0b0000_1100, mem.ReadByte(team + 0x2E));
+        Assert.Equal(1, mem.ReadByte(fin + 0x34));
+        Assert.Equal(25_000_000, mem.ReadInt32(fin + 0x7CC));
+        Assert.Null(session.Read(target, "Finance.EmbargoStart"));
+        Assert.Null(session.Read(target, "Finance.EmbargoEnd"));
+        Assert.Null(session.Read(target, "Finance.EmbargoAppeal"));
+
+        session.UndoLastSave();
+        Assert.Equal(0b0000_0100, mem.ReadByte(team + 0x2E));
+        Assert.Equal(0, mem.ReadByte(fin + 0x34));
+        Assert.Equal(2_000_000, mem.ReadInt32(fin + 0x7CC));
+        Assert.NotNull(session.Read(target, "Finance.EmbargoEnd"));
+    }
 }

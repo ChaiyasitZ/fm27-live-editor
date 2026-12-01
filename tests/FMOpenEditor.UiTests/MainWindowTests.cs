@@ -321,4 +321,159 @@ public class MainWindowTests
         Assert.Empty(watch.Transfers);
         Assert.Empty(session.Transfers.Scheduled);
     }
+
+    [AvaloniaFact]
+    public void Group1_ux_upgrades_pending_popover_scout_filters_editor_header_mass_edit_badge_and_compare()
+    {
+        using var vm = new MainWindowViewModel();
+        var w = new MainWindow { DataContext = vm, Width = 1440, Height = 880 };
+        w.Show();
+        vm.OpenDemoCommand.Execute(null);
+        Pump();
+
+        var players = Assert.IsType<BrowserViewModel>(vm.CurrentPage);
+        Assert.Contains(players.Columns, c => c.Key == "BestPosition");
+        Assert.True(players.HasQuickFilters);
+
+        // 1. Scout quick filters narrow results and toggle back cleanly.
+        var wonderkids = players.QuickFilters.Single(f => f.Id == "wonderkids");
+        players.ApplyQuickFilterCommand.Execute(wonderkids);
+        Pump();
+        Assert.Equal("wonderkids", players.ActiveQuickFilter);
+        Assert.NotEmpty(players.Rows);
+        Assert.All(players.Rows, r =>
+        {
+            Assert.True(Convert.ToInt32(r.Raw("Age")) <= 21);
+            Assert.True(Convert.ToInt32(r.Raw("PotentialAbility")) >= 150);
+        });
+        players.ApplyQuickFilterCommand.Execute(wonderkids);
+        Pump();
+        Assert.Null(players.ActiveQuickFilter);
+
+        // 2. EntityEditor header shows RCA badge, IdBadge, and watch toggles that update Sidebar Watch list badge.
+        var p1 = players.Rows[0].Entity;
+        var p2 = players.Rows[1].Entity;
+        players.Open(p1);
+        Pump();
+        var editor = players.Editor!;
+        Assert.Contains("CA ", editor.AbilityBadge);
+        Assert.Contains("RCA ", editor.AbilityBadge);
+        Assert.Equal($"ID {p1.Id}", editor.IdBadge);
+
+        var watchNav = vm.Nav.Single(n => n.Title == "Watch list");
+        Assert.Equal(0, watchNav.BadgeCount);
+        editor.ToggleFreezeCommand.Execute(null);
+        Pump();
+        Assert.True(editor.IsFrozen);
+        Assert.Equal(1, watchNav.BadgeCount);
+        editor.ToggleFreezeCommand.Execute(null);
+        Pump();
+        Assert.False(editor.IsWatched);
+        Assert.Equal(0, watchNav.BadgeCount);
+
+        // 3. Pending Changes popover lists items, discards one item, and navigates to entity.
+        vm.Session!.Set(p1, "Morale", 20);
+        vm.Session.Set(p2, "CurrentAbility", 190);
+        Pump();
+        Assert.Equal(2, vm.PendingItems.Count);
+        var p2Pending = vm.PendingItems.Single(i => i.Change.Entity == p2);
+        vm.OpenPendingEntityCommand.Execute(p2Pending);
+        Pump();
+        Assert.Equal(p2, players.Editor!.Entity);
+        var p1Pending = vm.PendingItems.Single(i => i.Change.Entity == p1);
+        vm.DiscardPendingItemCommand.Execute(p1Pending);
+        Pump();
+        Assert.Single(vm.PendingItems);
+        vm.DiscardCommand.Execute(null);
+        Pump();
+
+        // 4. Smart Mass Edit adapts options for Boolean properties.
+        players.MassProperty = players.EditableProperties.Single(p => p.Key == "IsInjured");
+        Assert.True(players.IsMassBool);
+        Assert.False(players.IsMassText);
+        Assert.Single(players.AvailableMassOps);
+        players.SetSelection([players.Rows[0]]);
+        players.MassChoiceIndex = 0; // Yes
+        players.ApplyMassEditCommand.Execute(null);
+        Assert.Equal(true, vm.Session.Read(players.Rows[0].Entity, "IsInjured"));
+        vm.DiscardCommand.Execute(null);
+
+        // 5. CompareViewModel computes Delta and filters DifferencesOnly.
+        var cmp = new CompareViewModel(vm.Session, p1, p2);
+        Assert.NotEmpty(cmp.Rows);
+        Assert.Contains(cmp.Rows, r => !string.IsNullOrEmpty(r.Delta));
+        cmp.DifferencesOnly = true;
+        Assert.All(cmp.Rows, r => Assert.True(r.IsDifferent));
+        Assert.Contains(cmp.Rows, r => r.IsFirstInCategory);
+
+        w.Close();
+    }
+
+    [AvaloniaFact]
+    public void Group2_csv_export_related_list_filter_and_column_chooser_work()
+    {
+        var tempCsv = Path.Combine(Path.GetTempPath(), "fmoe-ui-export-" + Guid.NewGuid().ToString("N") + ".csv");
+        try
+        {
+            using var vm = new MainWindowViewModel();
+            var w = new MainWindow { DataContext = vm, Width = 1440, Height = 880 };
+            w.Show();
+            vm.OpenDemoCommand.Execute(null);
+            Pump();
+
+            var players = Assert.IsType<BrowserViewModel>(vm.CurrentPage);
+            var grid = w.GetVisualDescendants().OfType<DataGrid>().Single();
+            var defaultColCount = players.Columns.Count;
+            Assert.Equal(defaultColCount, grid.Columns.Count);
+            Assert.True(players.HasColumnChooser);
+
+            // 1. Toggle an extra column on and reset back to defaults.
+            var moraleCol = players.AvailableColumns.Single(c => c.Def.Key == "Morale");
+            Assert.False(moraleCol.IsVisible);
+            moraleCol.IsVisible = true;
+            Pump();
+            Assert.Equal(defaultColCount + 1, players.Columns.Count);
+            Assert.Equal(defaultColCount + 1, grid.Columns.Count);
+
+            // 2. Export CSV writes BOM header + visible rows including the toggled Morale column.
+            var exported = players.ExportCsv(tempCsv);
+            Assert.Equal(players.Rows.Count, exported);
+            var lines = File.ReadAllLines(tempCsv, System.Text.Encoding.UTF8);
+            Assert.Equal(exported + 1, lines.Length);
+            Assert.Contains("Morale", lines[0]);
+
+            players.ResetColumnsCommand.Execute(null);
+            Pump();
+            Assert.Equal(defaultColCount, players.Columns.Count);
+            Assert.Equal(defaultColCount, grid.Columns.Count);
+
+            // 3. RelatedList search filter narrows a club's Players tab.
+            vm.SelectedNav = vm.Nav.Single(n => n.Title == "Clubs");
+            Pump();
+            var clubs = Assert.IsType<BrowserViewModel>(vm.CurrentPage);
+            clubs.Open(clubs.Rows[0].Entity);
+            Pump();
+            var squad = Assert.IsType<RelatedListViewModel>(clubs.Editor!.Tabs.Single(t => t.Name == "Players"));
+            var totalSquad = squad.Items.Count;
+            Assert.True(totalSquad > 1);
+            var targetName = squad.Items[0].Name;
+            squad.FilterText = targetName;
+            Pump();
+            Assert.NotEmpty(squad.Items);
+            Assert.True(squad.Items.Count <= totalSquad);
+            Assert.Contains(" of ", squad.Summary);
+
+            // 4. Nations page has a single Continent column.
+            vm.SelectedNav = vm.Nav.Single(n => n.Title == "Nations");
+            Pump();
+            var nations = Assert.IsType<BrowserViewModel>(vm.CurrentPage);
+            Assert.Single(nations.Columns, c => c.Header == "Continent");
+
+            w.Close();
+        }
+        finally
+        {
+            if (File.Exists(tempCsv)) File.Delete(tempCsv);
+        }
+    }
 }

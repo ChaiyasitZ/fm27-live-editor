@@ -14,6 +14,8 @@
   <Window.KeyBindings>
     <KeyBinding Gesture="Alt+Left" Command="{Binding GoBackCommand}" />
     <KeyBinding Gesture="Alt+Right" Command="{Binding GoForwardCommand}" />
+    <KeyBinding Gesture="F5" Command="{Binding RefreshCommand}" />
+    <KeyBinding Gesture="Ctrl+Shift+Z" Command="{Binding UndoCommand}" />
   </Window.KeyBindings>
 
   <Window.DataTemplates>
@@ -127,12 +129,15 @@
                   <TextBlock Classes="eyebrow" Text="{Binding Section}" Margin="12,12,0,6"
                              IsVisible="{Binding Section, Converter={x:Static ObjectConverters.IsNotNull}}" />
                   <Border Classes="navrow">
-                    <Grid ColumnDefinitions="Auto,Auto,*" Height="34">
+                    <Grid ColumnDefinitions="Auto,Auto,*,Auto" Height="34">
                       <Border Classes="pip" Margin="0,0,10,0" />
                       <Panel Grid.Column="1" Classes="navicon" Width="20" Height="20" VerticalAlignment="Center" Margin="2,0,12,0">
                         <c:Icon Kind="{Binding Icon}" Size="18" />
                       </Panel>
-                      <TextBlock Grid.Column="2" Text="{Binding Title}" VerticalAlignment="Center" FontWeight="Medium" />
+                      <TextBlock Grid.Column="2" Text="{Binding Title}" VerticalAlignment="Center" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                      <Border Grid.Column="3" Classes="pill" Padding="6,1" Margin="6,0,4,0" VerticalAlignment="Center" IsVisible="{Binding HasBadge}">
+                        <TextBlock Text="{Binding BadgeCount}" Classes="num" FontSize="11" FontWeight="SemiBold" />
+                      </Border>
                     </Grid>
                   </Border>
                 </StackPanel>
@@ -159,9 +164,51 @@
           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsConnected}">
             <CheckBox Content="Save instantly" IsChecked="{Binding AutoSave}"
                       ToolTip.Tip="Write every edit to the game as you make it, instead of collecting them for Save changes" />
-            <Border x:Name="PendingPill" Classes="pill pending" VerticalAlignment="Center" IsVisible="{Binding HasPending}">
-              <TextBlock FontWeight="Bold" FontSize="12" Text="{Binding PendingCount, StringFormat='{}{0} pending'}" />
-            </Border>
+            <Button x:Name="PendingPill" Classes="ghost" Padding="0" VerticalAlignment="Center" IsVisible="{Binding HasPending}"
+                    ToolTip.Tip="Click to review or discard individual pending edits">
+              <Border Classes="pill pending">
+                <TextBlock FontWeight="Bold" FontSize="12" Text="{Binding PendingCount, StringFormat='{}{0} pending'}" />
+              </Border>
+              <Button.Flyout>
+                <Flyout Placement="TopEdgeAlignedRight">
+                  <StackPanel x:Name="PendingFlyoutRoot" Width="460" Spacing="10" Margin="4">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Classes="eyebrow" Text="PENDING CHANGES" VerticalAlignment="Center" />
+                      <Button Grid.Column="1" Classes="ghost" Command="{Binding DiscardCommand}" Content="Discard all" Padding="8,3" />
+                    </Grid>
+                    <ScrollViewer MaxHeight="340" HorizontalScrollBarVisibility="Disabled">
+                      <ItemsControl ItemsSource="{Binding PendingItems}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:PendingChangeItem">
+                            <Border Classes="inset" Padding="10,7" Margin="0,0,0,6">
+                              <Grid ColumnDefinitions="*,Auto,Auto" RowDefinitions="Auto,Auto">
+                                <Button Classes="ghost" HorizontalAlignment="Left" Padding="4,1"
+                                        Command="{Binding #PendingFlyoutRoot.((vm:MainWindowViewModel)DataContext).OpenPendingEntityCommand}"
+                                        CommandParameter="{Binding}">
+                                  <TextBlock Text="{Binding EntityName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                </Button>
+                                <TextBlock Grid.Column="1" Classes="muted" FontSize="12" VerticalAlignment="Center" Margin="8,0"
+                                           Text="{Binding PropertyLabel}" />
+                                <Button Grid.Column="2" Grid.RowSpan="2" Classes="icon ghost" ToolTip.Tip="Discard this change"
+                                        Command="{Binding #PendingFlyoutRoot.((vm:MainWindowViewModel)DataContext).DiscardPendingItemCommand}"
+                                        CommandParameter="{Binding}">
+                                  <c:Icon Kind="close" Size="13" />
+                                </Button>
+                                <TextBlock Grid.Row="1" Grid.ColumnSpan="2" FontSize="11.5" Classes="num" Margin="4,2,8,0" TextTrimming="CharacterEllipsis">
+                                  <Run Text="{Binding FromText, Mode=OneWay}" Foreground="{DynamicResource MutedBrush}" />
+                                  <Run Text="  →  " Foreground="{DynamicResource MutedBrush}" />
+                                  <Run Text="{Binding ToText, Mode=OneWay}" Foreground="{DynamicResource PendingBrush}" FontWeight="SemiBold" />
+                                </TextBlock>
+                              </Grid>
+                            </Border>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+                  </StackPanel>
+                </Flyout>
+              </Button.Flyout>
+            </Button>
             <Button Command="{Binding DiscardCommand}" IsEnabled="{Binding HasPending}">
               <StackPanel Orientation="Horizontal" Spacing="7">
                 <c:Icon Kind="discard" Size="15" />

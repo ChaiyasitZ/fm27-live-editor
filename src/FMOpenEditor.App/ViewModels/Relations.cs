@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using CommunityToolkit.Mvvm.ComponentModel;
 using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Model;
+using FMOpenEditor.Core.Search;
 
 namespace FMOpenEditor.App.ViewModels;
 
@@ -58,7 +60,7 @@ public sealed record RelationSpec(string Title, EntityKind Kind, string Key, str
 }
 
 /// <summary>A tab of the detail editor: either a group of fields or a list of related entities.</summary>
-public abstract class EditorTabViewModel(string name)
+public abstract class EditorTabViewModel(string name) : ObservableObject
 {
     public string Name { get; } = name;
 }
@@ -92,14 +94,17 @@ public sealed class RelatedItem
 /// A related list tab. Its rows are worked out the first time the tab is shown, so opening a
 /// nation doesn't scan every player until the user actually asks for its players.
 /// </summary>
-public sealed class RelatedListViewModel : EditorTabViewModel
+public sealed partial class RelatedListViewModel : EditorTabViewModel
 {
     private readonly EditorSession _session;
     private readonly RelationIndex _index;
     private readonly RelationSpec _spec;
     private readonly int _targetId;
     private readonly Action<Entity> _open;
-    private IReadOnlyList<RelatedItem>? _items;
+    private List<RelatedItem>? _allItems;
+    private IReadOnlyList<RelatedItem>? _filteredItems;
+
+    [ObservableProperty] private string? _filterText;
 
     public RelatedListViewModel(EditorSession session, RelationIndex index, RelationSpec spec, int targetId, Action<Entity> open)
         : base(spec.Title)
@@ -111,10 +116,32 @@ public sealed class RelatedListViewModel : EditorTabViewModel
         _open = open;
     }
 
-    public IReadOnlyList<RelatedItem> Items => _items ??= Build();
+    public IReadOnlyList<RelatedItem> Items => _filteredItems ??= ApplyFilter();
     public bool IsEmpty => Items.Count == 0;
-    public string Summary => Items.Count == 1 ? $"1 {Singular}" : $"{Items.Count:N0} {Name.ToLowerInvariant()}";
+    public bool ShowFilterBox => (_allItems ??= Build()).Count > 0 || !string.IsNullOrEmpty(FilterText);
+    public string Summary => !string.IsNullOrWhiteSpace(FilterText)
+        ? $"{Items.Count:N0} of {(_allItems ??= Build()).Count:N0} {Name.ToLowerInvariant()}"
+        : Items.Count == 1 ? $"1 {Singular}" : $"{Items.Count:N0} {Name.ToLowerInvariant()}";
     private string Singular => Name.TrimEnd('s').ToLowerInvariant();
+
+    partial void OnFilterTextChanged(string? value)
+    {
+        _filteredItems = null;
+        OnPropertyChanged(nameof(Items));
+        OnPropertyChanged(nameof(IsEmpty));
+        OnPropertyChanged(nameof(ShowFilterBox));
+        OnPropertyChanged(nameof(Summary));
+    }
+
+    private IReadOnlyList<RelatedItem> ApplyFilter()
+    {
+        var all = _allItems ??= Build();
+        if (string.IsNullOrWhiteSpace(FilterText)) return all;
+        var q = SearchEngine.Normalize(FilterText);
+        return all.Where(i =>
+            SearchEngine.Normalize(i.Name).Contains(q, StringComparison.Ordinal)
+            || SearchEngine.Normalize(i.Detail).Contains(q, StringComparison.Ordinal)).ToList();
+    }
 
     public CommunityToolkit.Mvvm.Input.IRelayCommand<RelatedItem> OpenCommand =>
         _openCommand ??= new CommunityToolkit.Mvvm.Input.RelayCommand<RelatedItem>(item => { if (item is not null) _open(item.Entity); });

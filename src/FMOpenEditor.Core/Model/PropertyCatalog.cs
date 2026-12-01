@@ -36,6 +36,11 @@ public static class PropertyCatalog
         "Europe", "South America", "North & Central America", "Africa", "Asia", "Oceania",
     ];
 
+    public static readonly string[] SugarDaddyTypes =
+    [
+        "None", "Foreground", "Background", "Underwriter", "Underwriter (expects return)",
+    ];
+
     public static readonly string[] PlayerPositions =
         ["GK", "DL", "DC", "DR", "WBL", "WBR", "DM", "ML", "MC", "MR", "AML", "AMC", "AMR", "ST"];
 
@@ -221,6 +226,7 @@ public static class PropertyCatalog
         Text("CommonName", "Common name", "Profile"),
         Date("DateOfBirth", "Date of birth", "Profile"),
         Derived("Age", "Age", "Profile", ValueKind.Integer),
+        Derived("BestPosition", "Position", "Profile", ValueKind.Text),
         Ref("Nation", "Nationality", "Profile", EntityKind.Nation),
         Ref("SecondNation", "Second nationality", "Profile", EntityKind.Nation),
         Int("Height", "Height (cm)", "Profile", 140, 220),
@@ -345,6 +351,7 @@ public static class PropertyCatalog
         new PropertyDef("Manager.Unsackable", "Become unsackable", "Profile", ValueKind.Boolean) { HideWhenNull = true },
         new PropertyDef("Manager.AllowSquadRegistrationAnytime", "Allow squad registration anytime", "Profile", ValueKind.Boolean) { HideWhenNull = true },
         new PropertyDef("Manager.AllowSquadNumbersAnytime", "Allow squad numbers anytime", "Profile", ValueKind.Boolean) { HideWhenNull = true },
+        Bool("AllowLicensedKits", "Allow licensed kits", "Profile"),
 
         Money("Finance.Balance", "Balance", "Finances"),
         Money("Finance.TransferBudget", "Transfer budget", "Finances"),
@@ -353,8 +360,11 @@ public static class PropertyCatalog
             Min = -1_000_000_000_000, Max = 1_000_000_000_000, HideWhenNull = true,
         },
         Int("Finance.TransferRevenueRetained", "Transfer revenue retained (%)", "Finances", 0, 100),
+        Money("Finance.MinTransferBudget", "Guaranteed min transfer budget", "Finances"),
         Money("Finance.WageBudget", "Wage budget (per week)", "Finances"),
+        Money("Finance.CurrentWageBill", "Current wage bill (per week)", "Finances"),
         Money("Finance.MaxWage", "Maximum wage (per week)", "Finances"),
+        Choice("Finance.SugarDaddy", "Rich benefactor (Sugar Daddy)", "Finances", SugarDaddyTypes),
         Money("Finance.TransferIncome", "Players sold income (season)", "Finances"),
         Money("Finance.TransferIncomeThisMonth", "Players sold income (this month)", "Finances"),
         Money("Finance.TransferExpenditure", "Transfer expenditure (season)", "Finances"),

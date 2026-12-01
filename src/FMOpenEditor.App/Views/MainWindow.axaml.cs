@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using FMOpenEditor.App.Controls;
 using FMOpenEditor.App.Services;
 using FMOpenEditor.App.ViewModels;
@@ -55,6 +56,34 @@ public partial class MainWindow : Window
         Opened += (_, _) => OfferTour();
         // The mouse's back/forward side buttons step through history, wherever the pointer is.
         AddHandler(PointerPressedEvent, OnMouseHistory, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(KeyDownEvent, OnKeyShortcut, RoutingStrategies.Tunnel);
+    }
+
+    private void OnKeyShortcut(object? sender, KeyEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm || !vm.IsConnected) return;
+        if (e.KeyModifiers == KeyModifiers.Control && e.Key is Key.F or Key.K)
+        {
+            var searchBox = PageHost.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(t => t.Name == "SearchBox");
+            if (searchBox is not null)
+            {
+                searchBox.Focus();
+                searchBox.SelectAll();
+                e.Handled = true;
+            }
+            return;
+        }
+        if (e.KeyModifiers == KeyModifiers.Control && e.Key == Key.Z)
+        {
+            var focused = FocusManager?.GetFocusedElement();
+            if (focused is TextBox || (focused is Control c && c.FindAncestorOfType<NumericUpDown>() is not null))
+                return;
+            if (vm.UndoCommand.CanExecute(null))
+            {
+                vm.UndoCommand.Execute(null);
+                e.Handled = true;
+            }
+        }
     }
 
     private void OnMouseHistory(object? sender, PointerPressedEventArgs e)

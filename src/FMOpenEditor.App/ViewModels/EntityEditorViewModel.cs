@@ -1,4 +1,5 @@
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Model;
 
@@ -36,6 +37,7 @@ public sealed partial class EntityEditorViewModel : ObservableObject
     [ObservableProperty] private string _title = "";
     [ObservableProperty] private string _subtitle = "";
     [ObservableProperty] private string? _watchState;
+    [ObservableProperty] private string? _abilityBadge;
     [ObservableProperty] private EditorTabViewModel? _selectedGroup;
 
     /// <summary>The face or badge shown in the header; hidden when the user has none.</summary>
@@ -43,6 +45,9 @@ public sealed partial class EntityEditorViewModel : ObservableObject
 
     public bool IsFrozen => _session.Watcher.ModeOf(Entity) == WatchMode.Freeze;
     public bool IsOnlyUp => _session.Watcher.ModeOf(Entity) == WatchMode.OnlyUp;
+    public bool IsWatched => IsFrozen || IsOnlyUp;
+    public bool CanWatch => Entity.Kind is EntityKind.Player or EntityKind.Staff;
+    public string IdBadge => $"ID {Entity.Id}";
 
     public int UnsupportedCount { get; }
     public string? UnsupportedText => UnsupportedCount > 0 ? $"{UnsupportedCount} fields not mapped for this game version yet" : null;
@@ -140,6 +145,42 @@ public sealed partial class EntityEditorViewModel : ObservableObject
             : $"Pasted {stats.From}'s stats onto {Title}: {n} value(s) changed, ready to save.");
     }
 
+    [RelayCommand]
+    private void ToggleFreeze()
+    {
+        if (!CanWatch) return;
+        if (IsFrozen)
+        {
+            _session.Watcher.Unwatch(Entity);
+            _status?.Invoke($"Removed freeze on {Title}.");
+        }
+        else
+        {
+            _session.Watcher.WatchAttributes(Entity, WatchMode.Freeze);
+            _status?.Invoke($"Froze the attributes of {Title}.");
+        }
+        RefreshHeader();
+    }
+
+    [RelayCommand]
+    private void ToggleOnlyUp()
+    {
+        if (!CanWatch) return;
+        if (IsOnlyUp)
+        {
+            _session.Watcher.Unwatch(Entity);
+            _status?.Invoke($"Removed only-up watch on {Title}.");
+        }
+        else
+        {
+            _session.Watcher.WatchAttributes(Entity, WatchMode.OnlyUp);
+            _status?.Invoke($"{Title} can now only improve.");
+        }
+        RefreshHeader();
+    }
+
+    public void NotifyCopiedId() => _status?.Invoke($"Copied Unique ID {Entity.Id} to clipboard.");
+
     public void Reload()
     {
         foreach (var g in Groups)
@@ -169,8 +210,24 @@ public sealed partial class EntityEditorViewModel : ObservableObject
             WatchMode.OnlyUp => "Attributes can only go up",
             _ => null,
         };
+        if (Entity.Kind == EntityKind.Player)
+        {
+            var parts = new List<string>(3);
+            if (_session.IsSupported(EntityKind.Player, "CurrentAbility") && _session.TryRead(Entity, "CurrentAbility") is { } ca)
+                parts.Add($"CA {Values.ToDouble(ca):0}");
+            if (_session.IsSupported(EntityKind.Player, "PotentialAbility") && _session.TryRead(Entity, "PotentialAbility") is { } pa)
+                parts.Add($"PA {Values.ToDouble(pa):0}");
+            if (_session.RecommendedAbility(Entity) is { } rca)
+                parts.Add($"RCA {rca}");
+            AbilityBadge = parts.Count > 0 ? string.Join(" · ", parts) : null;
+        }
+        else
+        {
+            AbilityBadge = null;
+        }
         OnPropertyChanged(nameof(IsFrozen));
         OnPropertyChanged(nameof(IsOnlyUp));
+        OnPropertyChanged(nameof(IsWatched));
     }
 
     private string Fmt(string key) =>

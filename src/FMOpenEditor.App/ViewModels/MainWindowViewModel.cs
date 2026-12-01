@@ -15,7 +15,18 @@ using FMOpenEditor.Core.Presets;
 namespace FMOpenEditor.App.ViewModels;
 
 /// <param name="Section">Heading shown above this entry when it starts a new group in the sidebar.</param>
-public sealed record NavItem(string Title, string Icon, Func<object> CreatePage, string? Section = null);
+public sealed partial class NavItem(string title, string icon, Func<object> createPage, string? section = null) : ObservableObject
+{
+    public string Title { get; } = title;
+    public string Icon { get; } = icon;
+    public Func<object> CreatePage { get; } = createPage;
+    public string? Section { get; } = section;
+
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasBadge))] private int _badgeCount;
+    public bool HasBadge => BadgeCount > 0;
+}
+
+public sealed record PendingChangeItem(PendingChange Change, string EntityName, string PropertyLabel, string FromText, string ToText);
 
 public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
@@ -45,6 +56,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public PresetLibrary Presets { get; }
     public DefinitionLibrary Definitions { get; }
     public ObservableCollection<NavItem> Nav { get; } = [];
+    public ObservableCollection<PendingChangeItem> PendingItems { get; } = [];
+    private NavItem? _watchNav;
 
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsConnected), nameof(ConnectionLabel))]
     private EditorSession? _session;
@@ -371,9 +384,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 first = false;
             }
         }
-        Nav.Add(new NavItem("Watch list", "snow", () => new WatchListViewModel(session, Navigate), "TOOLS"));
+        session.Watcher.Changed += UpdateWatchBadge;
+        session.Transfers.Changed += UpdateWatchBadge;
+        _watchNav = new NavItem("Watch list", "snow", () => new WatchListViewModel(session, Navigate), "TOOLS");
+        Nav.Add(_watchNav);
         Nav.Add(new NavItem("Research", "flask", () => new ResearchViewModel(_liveMemory, _liveModuleInfo, _liveModuleBase, _liveModuleSize)));
         SelectedNav = Nav[0];
+        UpdateWatchBadge();
         UpdatePending();
         Status = $"Opened {db.DisplayName}: {db.GetAll(EntityKind.Player).Count:N0} players, {db.GetAll(EntityKind.Club).Count:N0} clubs.";
     }
@@ -491,10 +508,48 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         UpdateHistory();
     }
 
+    private void UpdateWatchBadge()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(UpdateWatchBadge);
+            return;
+        }
+        if (_watchNav is null || Session is not { } s) return;
+        _watchNav.BadgeCount = s.Watcher.Watches.Select(w => w.Entity).Distinct().Count() + s.Transfers.Scheduled.Count;
+    }
+
     private void UpdatePending()
     {
         PendingCount = Session?.Changes.Count ?? 0;
         CanUndo = Session?.Changes.CanUndo ?? false;
+        PendingItems.Clear();
+        if (Session is not { } s) return;
+        foreach (var c in s.Changes.Pending
+            .Select(c =>
+            {
+                var entityName = s.TryRead(c.Entity, PropertyCatalog.DisplayName) as string ?? c.Entity.ToString();
+                var def = PropertyCatalog.Find(c.Entity.Kind, c.Key);
+                var label = def?.Label ?? c.Key;
+                var fromText = def is null ? c.Original?.ToString() ?? "—" : Values.Format(def, c.Original, s.NameOf);
+                var toText = def is null ? c.Value?.ToString() ?? "—" : Values.Format(def, c.Value, s.NameOf);
+                return new PendingChangeItem(c, entityName, label, fromText, toText);
+            })
+            .OrderBy(i => i.EntityName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(i => i.PropertyLabel, StringComparer.OrdinalIgnoreCase))
+        {
+            PendingItems.Add(c);
+        }
+    }
+
+    [RelayCommand]
+    private void OpenPendingEntity(PendingChangeItem item) => Navigate(item.Change.Entity);
+
+    [RelayCommand]
+    private void DiscardPendingItem(PendingChangeItem item)
+    {
+        if (Session?.Discard(item.Change.Entity, item.Change.Key) == true)
+            Status = $"Discarded change to {item.EntityName} ({item.PropertyLabel}).";
     }
 
     [RelayCommand]
@@ -701,9 +756,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (Session is { } s)
         {
             s.Changes.Changed -= UpdatePending;
+            s.Watcher.Changed -= UpdateWatchBadge;
+            s.Transfers.Changed -= UpdateWatchBadge;
             s.Dispose();
         }
         Session = null;
+        _watchNav = null;
         _relations = null;
         Settings.UseCurrencies([]);
         ClearHistory();

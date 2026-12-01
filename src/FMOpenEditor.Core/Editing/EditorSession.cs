@@ -14,6 +14,7 @@ public sealed class EditorSession : IDisposable
     private readonly ConcurrentDictionary<(EntityKind, int), string> _names = new();
     private readonly ConcurrentDictionary<Entity, string> _displayNames = new();
     private readonly ConcurrentDictionary<Entity, string> _searchNames = new();
+    private readonly ConcurrentDictionary<Entity, string> _bestPositions = new();
     private readonly ConcurrentDictionary<(Entity, string), object?> _sortValues = new();
     private readonly ConcurrentDictionary<EntityKind, int> _nameVersions = new();
     private int _refreshGeneration;
@@ -96,6 +97,7 @@ public sealed class EditorSession : IDisposable
         return key switch
         {
             "Age" => Database.Supports(kind, "DateOfBirth"),
+            "BestPosition" => kind == EntityKind.Player && (Database.Supports(kind, "Pos.ST") || Database.Supports(kind, "Pos.GK")),
             PropertyCatalog.DisplayName => Database.Supports(kind, "Name") || Database.Supports(kind, "LastName"),
             _ => false,
         };
@@ -128,6 +130,19 @@ public sealed class EditorSession : IDisposable
                 var age = GameDate.Year - dob.Year;
                 if (GameDate < dob.AddYears(age)) age--;
                 return age;
+            case "BestPosition":
+                if (_bestPositions.TryGetValue(e, out var cachedPos)) return cachedPos;
+                var ratings = new List<(string Pos, int Rating)>();
+                foreach (var pos in PropertyCatalog.PlayerPositions)
+                {
+                    var pk = "Pos." + pos;
+                    if (Database.Supports(e.Kind, pk) && TryRead(e, pk) is { } raw && (int)Values.ToDouble(raw) is var r and > 0)
+                        ratings.Add((pos, r));
+                }
+                if (ratings.Count == 0) return _bestPositions[e] = "";
+                var maxRating = ratings.Max(x => x.Rating);
+                var bestPos = string.Join("/", ratings.Where(x => x.Rating == maxRating).Take(2).Select(x => x.Pos));
+                return _bestPositions[e] = bestPos;
             case PropertyCatalog.DisplayName:
                 if (_displayNames.TryGetValue(e, out var cachedDisplay)) return cachedDisplay;
                 string display;
@@ -306,10 +321,18 @@ public sealed class EditorSession : IDisposable
         }
     }
 
+    /// <summary>Recommended current ability computed from attributes and positions, or null if unsupported.</summary>
+    public int? RecommendedAbility(Entity entity) => _ability.RecommendedAbility(entity);
+
     private void InvalidateField(Entity entity, string key)
     {
         _sortValues.TryRemove((entity, key), out _);
         if (key == "DateOfBirth") _sortValues.TryRemove((entity, "Age"), out _);
+        if (key.StartsWith("Pos.", StringComparison.Ordinal))
+        {
+            _bestPositions.TryRemove(entity, out _);
+            _sortValues.TryRemove((entity, "BestPosition"), out _);
+        }
         if (key is "Name" or "FirstName" or "LastName" or "CommonName" or "Club") InvalidateName(entity);
     }
 
@@ -341,6 +364,16 @@ public sealed class EditorSession : IDisposable
         Changes.Discard();
         InvalidateFields(pending);
         _ability.Reset();
+    }
+
+    /// <summary>Discards a single staged edit and refreshes cached derived/sort values.</summary>
+    public bool Discard(Entity entity, string key)
+    {
+        if (!Changes.Discard(entity, key)) return false;
+        InvalidateField(entity, key);
+        if (key == "CurrentAbility" || key.StartsWith("Attr.", StringComparison.Ordinal) || key.StartsWith("Pos.", StringComparison.Ordinal))
+            _ability.Forget(entity);
+        return true;
     }
 
     public void Refresh()
@@ -375,6 +408,7 @@ public sealed class EditorSession : IDisposable
         lock (_dateGate) _lastKnownGameDate = Database.GameDate;
         _names.Clear();
         _displayNames.Clear();
+        _bestPositions.Clear();
         _ability.Reset();
         _searchNames.Clear();
         _sortValues.Clear();

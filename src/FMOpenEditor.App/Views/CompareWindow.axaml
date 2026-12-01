@@ -4,7 +4,7 @@
         xmlns:c="using:FMOpenEditor.App.Controls"
         x:Class="FMOpenEditor.App.Views.CompareWindow"
         x:DataType="vm:CompareViewModel"
-        Title="Compare" Icon="/Assets/icon.ico" Width="780" Height="840" WindowStartupLocation="CenterOwner">
+        Title="Compare" Icon="/Assets/icon.ico" Width="820" Height="840" WindowStartupLocation="CenterOwner">
   <Window.Styles>
     <Style Selector="TextBlock.better">
       <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
@@ -30,7 +30,7 @@
     <Border Classes="glass" Margin="14" Padding="20,18">
       <DockPanel>
         <!-- The two sides, face to face -->
-        <Grid DockPanel.Dock="Top" ColumnDefinitions="2*,*,*" Margin="0,0,0,14">
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="2*,*,*,84" Margin="0,0,0,10">
           <StackPanel VerticalAlignment="Bottom" Spacing="2">
             <TextBlock Classes="eyebrow" Text="SIDE BY SIDE" />
             <TextBlock Classes="h1" Text="Compare" />
@@ -49,22 +49,30 @@
             </Border>
             <TextBlock Classes="h2" Text="{Binding NameB}" TextTrimming="CharacterEllipsis" />
           </StackPanel>
+          <TextBlock Grid.Column="3" Classes="eyebrow" Text="DIFF" VerticalAlignment="Bottom" HorizontalAlignment="Right" />
         </Grid>
+
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+          <TextBlock Classes="muted" FontSize="12" Text="{Binding SummaryText}" VerticalAlignment="Center" />
+          <CheckBox Grid.Column="1" Content="Show differences only" IsChecked="{Binding DifferencesOnly}" />
+        </Grid>
+
         <Rectangle DockPanel.Dock="Top" Height="1" Fill="{DynamicResource HairlineBrush}" Margin="0,0,0,6" />
         <ScrollViewer>
           <ItemsControl ItemsSource="{Binding Rows}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:CompareRow">
-                <Border Classes="rowbg" Padding="8,5">
-                  <Grid ColumnDefinitions="2*,*,*">
-                    <TextBlock>
-                      <Run Text="{Binding Label, Mode=OneWay}" />
-                      <Run Text="{Binding Category, Mode=OneWay, StringFormat='  {0}'}" Foreground="{DynamicResource FaintBrush}" FontSize="11" />
-                    </TextBlock>
-                    <TextBlock Grid.Column="1" Classes="num" Text="{Binding A}" Classes.better="{Binding ABetter}" />
-                    <TextBlock Grid.Column="2" Classes="num" Text="{Binding B}" Classes.better="{Binding BBetter}" />
-                  </Grid>
-                </Border>
+                <StackPanel>
+                  <TextBlock Classes="eyebrow" Text="{Binding Category}" Margin="8,10,0,4" IsVisible="{Binding IsFirstInCategory}" />
+                  <Border Classes="rowbg" Padding="8,5">
+                    <Grid ColumnDefinitions="2*,*,*,84">
+                      <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Grid.Column="1" Classes="num" Text="{Binding A}" Classes.better="{Binding ABetter}" />
+                      <TextBlock Grid.Column="2" Classes="num" Text="{Binding B}" Classes.better="{Binding BBetter}" />
+                      <TextBlock Grid.Column="3" Classes="num muted" Text="{Binding Delta}" HorizontalAlignment="Right" />
+                    </Grid>
+                  </Border>
+                </StackPanel>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>

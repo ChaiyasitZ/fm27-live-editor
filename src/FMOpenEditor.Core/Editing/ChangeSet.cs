@@ -127,6 +127,15 @@ public sealed class ChangeSet
         Changed?.Invoke();
     }
 
+    /// <summary>Discards one staged edit, returning true when it was pending.</summary>
+    public bool Discard(Entity entity, string key)
+    {
+        if (!_pending.TryRemove((entity, key), out _)) return false;
+        DecrementEntity(entity);
+        Changed?.Invoke();
+        return true;
+    }
+
     /// <summary>
     /// Updates every staged pending change to point at the refreshed <see cref="Entity"/> instance
     /// (with its new memory address) after <see cref="IGameDatabase.Refresh"/>, dropping entities

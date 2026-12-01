@@ -46,8 +46,33 @@
             <Button Command="{Binding CompareCommand}" ToolTip.Tip="Compare: select two rows, then compare them side by side">
               <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Kind="compare" Size="15" /><TextBlock Classes="label" Text="Compare" /></StackPanel>
             </Button>
+            <Button IsVisible="{Binding HasColumnChooser}" ToolTip.Tip="Choose which columns to show in the table">
+              <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Kind="settings" Size="15" /><TextBlock Classes="label" Text="Columns" /></StackPanel>
+              <Button.Flyout>
+                <Flyout Placement="BottomEdgeAlignedRight">
+                  <StackPanel Width="240" Spacing="8" Margin="4">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Classes="eyebrow" Text="COLUMNS" VerticalAlignment="Center" />
+                      <Button Grid.Column="1" Classes="ghost" Content="Reset" Command="{Binding ResetColumnsCommand}" Padding="8,2" />
+                    </Grid>
+                    <ScrollViewer MaxHeight="320" HorizontalScrollBarVisibility="Disabled">
+                      <ItemsControl ItemsSource="{Binding AvailableColumns}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:ColumnOption">
+                            <CheckBox Content="{Binding Label}" IsChecked="{Binding IsVisible}" IsEnabled="{Binding !IsLocked}" Margin="0,2" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+                  </StackPanel>
+                </Flyout>
+              </Button.Flyout>
+            </Button>
+            <Button Click="OnExportCsv" ToolTip.Tip="Export the current table rows to a CSV spreadsheet">
+              <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Kind="save" Size="15" /><TextBlock Classes="label" Text="Export CSV" /></StackPanel>
+            </Button>
           </StackPanel>
-          <TextBox Grid.Row="1" Grid.ColumnSpan="2" Classes="search" Watermark="Search by name…" Text="{Binding SearchText, Delay=120}" Margin="0,12,0,0">
+          <TextBox x:Name="SearchBox" Grid.Row="1" Grid.ColumnSpan="2" Classes="search" Watermark="Search by name… (Ctrl+F)" Text="{Binding SearchText, Delay=120}" Margin="0,12,0,0">
             <TextBox.InnerLeftContent>
               <c:Icon Kind="search" Size="16" Margin="14,0,-4,0" VerticalAlignment="Center" TextElement.Foreground="{DynamicResource MutedBrush}" />
             </TextBox.InnerLeftContent>
@@ -89,6 +114,28 @@
               </Flyout>
             </Button.Flyout>
           </Button>
+        </WrapPanel>
+
+        <!-- Scout quick filters (players) -->
+        <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4" IsVisible="{Binding HasQuickFilters}">
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,10,6">
+            <c:Icon Kind="search" Size="14" TextElement.Foreground="{DynamicResource AccentBrush}" />
+            <TextBlock Text="SCOUT" Classes="eyebrow" VerticalAlignment="Center" />
+          </StackPanel>
+          <ItemsControl ItemsSource="{Binding QuickFilters}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:QuickFilterOption">
+                <Button Classes="chip" Content="{Binding Label}" ToolTip.Tip="{Binding Description}"
+                        Command="{Binding #Root.((vm:BrowserViewModel)DataContext).ApplyQuickFilterCommand}"
+                        CommandParameter="{Binding}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Classes="ghost" Content="Clear scout" Margin="4,0,0,6" Padding="8,4"
+                  IsVisible="{Binding HasActiveQuickFilter}" Command="{Binding ClearFiltersCommand}" />
         </WrapPanel>
 
         <!-- Advanced search -->
@@ -141,8 +188,10 @@
                 </DataTemplate>
               </ComboBox.ItemTemplate>
             </ComboBox>
-            <ComboBox ItemsSource="{Binding MassOps}" SelectedItem="{Binding MassOp}" Width="160" />
-            <TextBox Text="{Binding MassValue}" Width="140" Watermark="value" />
+            <ComboBox ItemsSource="{Binding AvailableMassOps}" SelectedItem="{Binding MassOp}" Width="160" />
+            <ComboBox ItemsSource="{Binding MassChoiceOptions}" SelectedIndex="{Binding MassChoiceIndex}" Width="140"
+                      IsVisible="{Binding !IsMassText}" />
+            <TextBox Text="{Binding MassValue}" Width="140" Watermark="value" IsVisible="{Binding IsMassText}" />
             <Button Classes="accent" Command="{Binding ApplyMassEditCommand}"
                     Content="{Binding SelectedCount, StringFormat='Apply to {0}'}" />
           </StackPanel>
@@ -157,16 +206,16 @@
                 <MenuItem Header="Transfer…" Command="{Binding TransferCommand}" IsVisible="{Binding CanTransfer}">
                   <MenuItem.Icon><c:Icon Kind="transfer" Size="15" /></MenuItem.Icon>
                 </MenuItem>
-                <MenuItem Header="Release on a free" Command="{Binding ReleaseOnFreeCommand}" />
-                <Separator />
-                <MenuItem Header="Freeze attributes" Command="{Binding FreezeCommand}">
+                <MenuItem Header="Release on a free" Command="{Binding ReleaseOnFreeCommand}" IsVisible="{Binding IsPeople}" />
+                <Separator IsVisible="{Binding IsPeople}" />
+                <MenuItem Header="Freeze attributes" Command="{Binding FreezeCommand}" IsVisible="{Binding IsPeople}">
                   <MenuItem.Icon><c:Icon Kind="snow" Size="15" /></MenuItem.Icon>
                 </MenuItem>
-                <MenuItem Header="Attributes can only go up" Command="{Binding OnlyUpCommand}">
+                <MenuItem Header="Attributes can only go up" Command="{Binding OnlyUpCommand}" IsVisible="{Binding IsPeople}">
                   <MenuItem.Icon><c:Icon Kind="up" Size="15" /></MenuItem.Icon>
                 </MenuItem>
-                <MenuItem Header="Remove freeze / only-up" Command="{Binding UnwatchCommand}" />
-                <Separator />
+                <MenuItem Header="Remove freeze / only-up" Command="{Binding UnwatchCommand}" IsVisible="{Binding IsPeople}" />
+                <Separator IsVisible="{Binding IsPeople}" />
                 <MenuItem Header="Compare the two selected" Command="{Binding CompareCommand}">
                   <MenuItem.Icon><c:Icon Kind="compare" Size="15" /></MenuItem.Icon>
                 </MenuItem>

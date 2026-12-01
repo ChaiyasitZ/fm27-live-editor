@@ -6,9 +6,11 @@ using Avalonia.Controls.Templates;
 using Avalonia.Data;
 using Avalonia.Data.Converters;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using FMOpenEditor.App.Services;
 using FMOpenEditor.App.ViewModels;
 using FMOpenEditor.Core.Model;
@@ -29,6 +31,7 @@ public partial class BrowserView : UserControl
                 _vm.PropertyChanged -= OnViewModelChanged;
                 _vm.RevealRequested -= Reveal;
                 _vm.SortChanged -= UpdateHeaders;
+                _vm.ColumnsChanged -= BuildColumns;
             }
             _vm = DataContext as BrowserViewModel;
             if (_vm is not null)
@@ -36,6 +39,7 @@ public partial class BrowserView : UserControl
                 _vm.PropertyChanged += OnViewModelChanged;
                 _vm.RevealRequested += Reveal;
                 _vm.SortChanged += UpdateHeaders;
+                _vm.ColumnsChanged += BuildColumns;
             }
             BuildColumns();
         };
@@ -193,5 +197,25 @@ public partial class BrowserView : UserControl
             vm.OpenReference(row, key);
         };
         return cell;
+    }
+
+    private static readonly FilePickerFileType CsvFileType = new("CSV spreadsheet")
+    {
+        Patterns = ["*.csv"],
+        MimeTypes = ["text/csv"],
+    };
+
+    private async void OnExportCsv(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not BrowserViewModel vm || TopLevel.GetTopLevel(this) is not { } top) return;
+        var suggested = vm.Title.ToLowerInvariant().Replace(' ', '-') + ".csv";
+        var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = $"Export {vm.Title} to CSV",
+            SuggestedFileName = suggested,
+            DefaultExtension = "csv",
+            FileTypeChoices = [CsvFileType],
+        });
+        if (file?.TryGetLocalPath() is { } path) vm.ExportCsv(path);
     }
 }

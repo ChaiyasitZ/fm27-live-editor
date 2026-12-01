@@ -159,6 +159,7 @@ public static class CustomActions
             "Manager.Unsackable",
             "Manager.AllowSquadRegistrationAnytime",
             "Manager.AllowSquadNumbersAnytime",
+            "AllowLicensedKits",
         ];
 
         public string Name => "UnlockClubRules";

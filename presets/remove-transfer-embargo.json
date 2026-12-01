@@ -1,0 +1,10 @@
+{
+  "name": "Remove transfer embargo",
+  "description": "Clears the club's transfer embargo start, end and appeal dates.",
+  "target": "Club", "category": "Clubs", "order": 7, "quick": false,
+  "actions": [
+    { "property": "Finance.EmbargoStart", "value": null },
+    { "property": "Finance.EmbargoEnd", "value": null },
+    { "property": "Finance.EmbargoAppeal", "value": null }
+  ]
+}

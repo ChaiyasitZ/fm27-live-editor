@@ -47,6 +47,23 @@ internal sealed class AbilityBalancer(EditorSession session)
         return PropertyCatalog.Get(entity.Kind, key).IsAttribute;
     }
 
+    /// <summary>Recommended current ability computed from the player's current attributes and positions.</summary>
+    public int? RecommendedAbility(Entity entity)
+    {
+        if (entity.Kind != EntityKind.Player) return null;
+        using var batch = (session.Database as Data.LiveDatabase)?.BeginBatchRead();
+        if (Weights is { } weights)
+        {
+            return Price(entity, weights, null) is { } price
+                ? (int)Math.Round(Math.Clamp(price, 1, 200))
+                : null;
+        }
+        var keeper = IsKeeper(entity);
+        var keys = CountingKeys(entity, keeper);
+        if (keys.Count == 0 || Average(entity, keys, null) is not { } avg) return null;
+        return (int)Math.Round(Math.Clamp((avg - 1.0) / 19.0 * 199.0 + 1.0, 1, 200));
+    }
+
     /// <summary>
     /// Called after <paramref name="key"/> has been set; <paramref name="before"/> is the value it had.
     /// Returns the (key, value) pairs to write, in order.

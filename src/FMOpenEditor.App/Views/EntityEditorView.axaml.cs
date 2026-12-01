@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
+using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using FMOpenEditor.App.Services;
 using FMOpenEditor.App.ViewModels;
@@ -28,5 +29,13 @@ public partial class EntityEditorView : UserControl
         // The fields of the newly chosen tab slide up into place.
         var content = Tabs.GetVisualDescendants().OfType<ContentPresenter>().FirstOrDefault(p => p.Name == "PART_SelectedContentHost");
         if (content is not null) Motion.Enter(content, offsetY: 10, milliseconds: 240);
+    }
+
+    private async void OnCopyId(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+            await clipboard.SetTextAsync(_vm.Entity.Id.ToString());
+        _vm.NotifyCopiedId();
     }
 }

@@ -21,6 +21,31 @@ public sealed record PresetOpOption(PresetOp Op, string Label)
     public override string ToString() => Label;
 }
 
+public sealed record QuickFilterOption(string Id, string Label, string Description);
+
+public sealed partial class ColumnOption : ObservableObject
+{
+    private readonly Action _onChanged;
+
+    public ColumnDef Def { get; }
+    public string Label => Def.Header;
+    public bool IsLocked { get; }
+    public bool DefaultVisible { get; }
+
+    [ObservableProperty] private bool _isVisible;
+
+    public ColumnOption(ColumnDef def, bool defaultVisible, bool isLocked, Action onChanged)
+    {
+        Def = def;
+        DefaultVisible = defaultVisible;
+        IsLocked = isLocked;
+        _isVisible = defaultVisible;
+        _onChanged = onChanged;
+    }
+
+    partial void OnIsVisibleChanged(bool value) => _onChanged();
+}
+
 /// <summary>A list of one entity kind with search, presets, mass edit and the detail editor.</summary>
 public sealed partial class BrowserViewModel : ObservableObject
 {
@@ -42,10 +67,14 @@ public sealed partial class BrowserViewModel : ObservableObject
     public string? SortKey => _sortKey;
     public bool SortDescending => _sortDescending;
     public event Action? SortChanged;
+    public event Action? ColumnsChanged;
 
+    private bool _suppressColumnUpdate;
     public EntityKind Kind { get; }
     public string Title { get; }
-    public IReadOnlyList<ColumnDef> Columns { get; }
+    public IReadOnlyList<ColumnDef> Columns { get; private set; }
+    public IReadOnlyList<ColumnOption> AvailableColumns { get; }
+    public bool HasColumnChooser => AvailableColumns.Count > 1;
     public BatchObservableCollection<EntityRow> Rows { get; } = [];
     public ObservableCollection<FilterRowViewModel> Filters { get; } = [];
     public IReadOnlyList<PropertyDef> FilterProperties { get; }
@@ -53,8 +82,15 @@ public sealed partial class BrowserViewModel : ObservableObject
     public IReadOnlyList<Preset> QuickPresets { get; }
     public IReadOnlyList<Preset> OtherPresets { get; }
     public bool HasOtherPresets => OtherPresets.Count > 0;
+    public IReadOnlyList<QuickFilterOption> QuickFilters { get; }
+    public bool HasQuickFilters => QuickFilters.Count > 0;
     public IReadOnlyList<PresetOpOption> MassOps => PresetOpOption.All;
     public bool IsPeople => Kind is EntityKind.Player or EntityKind.Staff;
+    public bool IsMassBool => MassProperty?.Kind == ValueKind.Boolean;
+    public bool IsMassChoice => MassProperty?.Kind == ValueKind.Choice;
+    public bool IsMassText => !IsMassBool && !IsMassChoice;
+    public IReadOnlyList<PresetOpOption> AvailableMassOps => MassProperty?.IsNumeric == true ? PresetOpOption.All : [PresetOpOption.All[0]];
+    public IReadOnlyList<string> MassChoiceOptions => IsMassBool ? ["Yes", "No"] : MassProperty?.Choices ?? [];
 
     [ObservableProperty] private string? _searchText;
     [ObservableProperty] private string _summary = "";
@@ -63,10 +99,13 @@ public sealed partial class BrowserViewModel : ObservableObject
     [ObservableProperty] private bool _showMassEdit;
     [ObservableProperty] private int _selectedCount;
     [ObservableProperty] private bool _isEmpty;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasActiveQuickFilter))] private string? _activeQuickFilter;
+    public bool HasActiveQuickFilter => ActiveQuickFilter is not null;
 
     [ObservableProperty] private PropertyDef? _massProperty;
     [ObservableProperty] private PresetOpOption _massOp = PresetOpOption.All[0];
     [ObservableProperty] private string? _massValue;
+    [ObservableProperty] private int _massChoiceIndex;
 
     public BrowserViewModel(EditorSession session, EntityKind kind, PresetLibrary presets,
         Action<string> status, Action<Entity, Entity> compare, Action<Entity>? navigate = null, RelationIndex? relations = null,
@@ -83,8 +122,22 @@ public sealed partial class BrowserViewModel : ObservableObject
         Title = title ?? PropertyCatalog.Plural(kind);
 
         // The five original kinds have hand-picked columns; the rest show their first few mapped fields.
-        var columns = DefaultColumns(kind).Where(c => session.IsSupported(kind, c.Key));
-        Columns = (kind > EntityKind.Nation ? columns.Take(8) : columns).ToList();
+        var hasDirectContinent = session.IsSupported(kind, "Continent");
+        var columns = DefaultColumns(kind)
+            .Where(c => !(c.Key == "Continent_Ncti" && hasDirectContinent))
+            .Where(c => session.IsSupported(kind, c.Key));
+        var defaults = (kind > EntityKind.Nation ? columns.Take(8) : columns).ToList();
+        var seenCols = defaults.Select(c => c.Key).ToHashSet(StringComparer.Ordinal);
+        var options = defaults
+            .Select(c => new ColumnOption(c, defaultVisible: true, isLocked: c.Key == PropertyCatalog.DisplayName, OnColumnVisibilityChanged))
+            .ToList();
+        foreach (var extra in ExtraColumns(kind).Where(c => !seenCols.Contains(c.Key) && session.IsSupported(kind, c.Key)))
+        {
+            seenCols.Add(extra.Key);
+            options.Add(new ColumnOption(extra, defaultVisible: false, isLocked: false, OnColumnVisibilityChanged));
+        }
+        AvailableColumns = options;
+        Columns = defaults;
         FilterProperties = PropertyCatalog.For(kind).Where(p => session.IsSupported(kind, p.Key)).ToList();
         EditableProperties = PropertyCatalog.For(kind).Where(p => session.CanEdit(kind, p.Key)).ToList();
         _massProperty = EditableProperties.FirstOrDefault();
@@ -106,6 +159,22 @@ public sealed partial class BrowserViewModel : ObservableObject
         QuickPresets = forKind.Where(p => p.Quick).ToList();
         OtherPresets = forKind.Where(p => !p.Quick).ToList();
 
+        var qf = new List<QuickFilterOption>();
+        if (kind == EntityKind.Player)
+        {
+            if (FilterProperties.Any(p => p.Key == "Age") && FilterProperties.Any(p => p.Key == "PotentialAbility"))
+                qf.Add(new("wonderkids", "Wonderkids", "Age ≤ 21 and Potential ability ≥ 150"));
+            if (FilterProperties.Any(p => p.Key == "Contract.Club"))
+                qf.Add(new("free-agents", "Free agents", "Players currently without a club"));
+            if (FilterProperties.Any(p => p.Key == "Contract.Expiry"))
+                qf.Add(new("expiring", "Expiring (6m)", "Contract expires within the next 6 months"));
+            if (FilterProperties.Any(p => p.Key == "Contract.TransferListed"))
+                qf.Add(new("transfer-listed", "Transfer listed", "Players currently listed for transfer"));
+            if (FilterProperties.Any(p => p.Key == "IsInjured"))
+                qf.Add(new("injured", "Injured", "Players with an active injury"));
+        }
+        QuickFilters = qf;
+
         session.ValuesChanged += QueueRefresh;
         session.CopiedStatsChanged += () => Editor?.NotifyCopiedStats();
         ImageService.Instance.Changed += OnPicturesChanged;
@@ -116,8 +185,9 @@ public sealed partial class BrowserViewModel : ObservableObject
     {
         EntityKind.Player =>
         [
-            new(PropertyCatalog.DisplayName, "Name", 180), new("Age", "Age", 50), new("Contract.Club", "Club", 150),
-            new("Nation", "Nation", 110), new("CurrentAbility", "CA", 50), new("PotentialAbility", "PA", 50),
+            new(PropertyCatalog.DisplayName, "Name", 180), new("Age", "Age", 50), new("BestPosition", "Pos", 62),
+            new("Contract.Club", "Club", 150), new("Nation", "Nation", 110),
+            new("CurrentAbility", "CA", 50), new("PotentialAbility", "PA", 50),
             new("Value", "Value", 78), new("Contract.Wage", "Wage", 72), new("Contract.Expiry", "Expires", 92),
         ],
         EntityKind.Staff =>
@@ -139,7 +209,9 @@ public sealed partial class BrowserViewModel : ObservableObject
         ],
         EntityKind.Nation =>
         [
-            new(PropertyCatalog.DisplayName, "Name", 200), new("Continent", "Continent", 150),
+            new(PropertyCatalog.DisplayName, "Name", 200),
+            new("Continent", "Continent", 150),
+            new("Continent_Ncti", "Continent", 150),
             new("Reputation", "Rep", 64), new("Rules.EuFreeMovement", "EU free movement", 130),
         ],
         // No hand-picked list: lead with what identifies a record (links to other records, then
@@ -156,6 +228,87 @@ public sealed partial class BrowserViewModel : ObservableObject
             .Select(p => new ColumnDef(p.Key, p.Key == PropertyCatalog.DisplayName ? "Name" : p.Label,
                 p.Key == PropertyCatalog.DisplayName ? 220 : p.Kind is ValueKind.Text or ValueKind.Reference ? 150 : 110)),
     };
+
+    private static IEnumerable<ColumnDef> ExtraColumns(EntityKind kind) => kind switch
+    {
+        EntityKind.Player =>
+        [
+            new("Morale", "Morale", 64),
+            new("Condition", "Cond", 64),
+            new("MatchSharpness", "Sharp", 64),
+            new("IsInjured", "Injured", 68),
+            new("IsBanned", "Banned", 68),
+            new("Contract.Happiness", "Happy", 64),
+            new("Contract.SquadNumber", "No.", 52),
+            new("LeftFoot", "L Foot", 60),
+            new("RightFoot", "R Foot", 60),
+            new("Height", "Height", 64),
+            new("TeamCohesion", "Cohesion", 72),
+            new("TacticalFamiliarity", "Tactics", 68),
+        ],
+        EntityKind.Staff =>
+        [
+            new("Contract.Wage", "Wage", 78),
+            new("Contract.Expiry", "Expires", 92),
+            new("Reputation.Current", "Rep", 64),
+            new("Manager.Unsackable", "Unsackable", 84),
+        ],
+        EntityKind.Club =>
+        [
+            new("TeamCohesion", "Cohesion", 72),
+            new("TacticalFamiliarity", "Tactics", 68),
+            new("Finance.WageBudget", "Wage budget", 96),
+            new("Finance.ScoutingBudget", "Scouting", 90),
+            new("Finance.TransferRevenueRetained", "Retained %", 80),
+            new("Finance.SugarDaddy", "Benefactor", 110),
+            new("Facilities.Training", "Training", 72),
+            new("Facilities.Youth", "Youth", 64),
+        ],
+        _ => [],
+    };
+
+    private void OnColumnVisibilityChanged()
+    {
+        if (_suppressColumnUpdate) return;
+        Columns = AvailableColumns.Where(c => c.IsVisible || c.IsLocked).Select(c => c.Def).ToList();
+        foreach (var r in Rows) r.Refresh(_session, Columns);
+        ColumnsChanged?.Invoke();
+    }
+
+    [RelayCommand]
+    private void ResetColumns()
+    {
+        _suppressColumnUpdate = true;
+        try
+        {
+            foreach (var c in AvailableColumns) c.IsVisible = c.DefaultVisible;
+        }
+        finally
+        {
+            _suppressColumnUpdate = false;
+        }
+        OnColumnVisibilityChanged();
+    }
+
+    /// <summary>Exports the current visible rows and columns to a UTF-8 BOM CSV file.</summary>
+    public int ExportCsv(string path)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine(string.Join(",", Columns.Select(c => CsvEscape(c.Header))));
+        foreach (var row in Rows)
+            sb.AppendLine(string.Join(",", Columns.Select(c => CsvEscape(row[c.Key]))));
+        File.WriteAllText(path, sb.ToString(), new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        _status($"Exported {Rows.Count:N0} {PropertyCatalog.Plural(Kind).ToLowerInvariant()} to {Path.GetFileName(path)}.");
+        return Rows.Count;
+    }
+
+    private static string CsvEscape(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        if (value.Contains(',') || value.Contains('"') || value.Contains('\r') || value.Contains('\n'))
+            return $"\"{value.Replace("\"", "\"\"")}\"";
+        return value;
+    }
 
     public IReadOnlyList<Entity> SelectedEntities => _selection.Select(r => r.Entity).ToList();
 
@@ -338,9 +491,67 @@ public sealed partial class BrowserViewModel : ObservableObject
     [RelayCommand]
     private void ClearFilters()
     {
+        ActiveQuickFilter = null;
         Filters.Clear();
         SearchText = null;
         Search();
+    }
+
+    [RelayCommand]
+    private void ApplyQuickFilter(QuickFilterOption option)
+    {
+        if (ActiveQuickFilter == option.Id)
+        {
+            ClearFilters();
+            return;
+        }
+        ActiveQuickFilter = option.Id;
+        Filters.Clear();
+        void AddRow(string key, FilterOp op, string? val = null, string? val2 = null)
+        {
+            if (FilterProperties.FirstOrDefault(p => p.Key == key) is not { } prop) return;
+            Filters.Add(new FilterRowViewModel(_session, FilterProperties)
+            {
+                SelectedProperty = prop,
+                Op = OpOption.All.First(o => o.Op == op),
+                Value = val,
+                Value2 = val2,
+            });
+        }
+
+        switch (option.Id)
+        {
+            case "wonderkids":
+                AddRow("Age", FilterOp.AtMost, "21");
+                AddRow("PotentialAbility", FilterOp.AtLeast, "150");
+                break;
+            case "free-agents":
+                AddRow("Contract.Club", FilterOp.IsEmpty);
+                break;
+            case "expiring":
+                AddRow("Contract.Expiry", FilterOp.Between,
+                    _session.GameDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                    _session.GameDate.AddMonths(6).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+                break;
+            case "transfer-listed":
+                AddRow("Contract.TransferListed", FilterOp.Equals, "yes");
+                break;
+            case "injured":
+                AddRow("IsInjured", FilterOp.Equals, "yes");
+                break;
+        }
+        Search();
+    }
+
+    partial void OnMassPropertyChanged(PropertyDef? value)
+    {
+        OnPropertyChanged(nameof(IsMassBool));
+        OnPropertyChanged(nameof(IsMassChoice));
+        OnPropertyChanged(nameof(IsMassText));
+        OnPropertyChanged(nameof(AvailableMassOps));
+        OnPropertyChanged(nameof(MassChoiceOptions));
+        if (!AvailableMassOps.Contains(MassOp)) MassOp = AvailableMassOps[0];
+        MassChoiceIndex = 0;
     }
 
     [RelayCommand]
@@ -377,11 +588,15 @@ public sealed partial class BrowserViewModel : ObservableObject
         }
         try
         {
-            object? value = MassProperty.Kind == ValueKind.Money && MassOp.Op != PresetOp.Multiply && MassValue is not null
-                ? ValueParser.ParseMoney(MassValue)
-                : MassOp.Op is PresetOp.Add or PresetOp.Multiply
-                    ? MassValue
-                    : ValueParser.Parse(_session, MassProperty, MassValue);
+            object? value = IsMassBool
+                ? MassChoiceIndex == 0
+                : IsMassChoice
+                    ? Math.Clamp(MassChoiceIndex, 0, Math.Max(0, MassChoiceOptions.Count - 1))
+                    : MassProperty.Kind == ValueKind.Money && MassOp.Op != PresetOp.Multiply && MassValue is not null
+                        ? ValueParser.ParseMoney(MassValue)
+                        : MassOp.Op is PresetOp.Add or PresetOp.Multiply
+                            ? MassValue
+                            : ValueParser.Parse(_session, MassProperty, MassValue);
             var r = PresetEngine.MassEdit(_session, targets, MassProperty.Key, MassOp.Op, value);
             _status(Describe($"Mass edit of {MassProperty.Label}", r));
         }

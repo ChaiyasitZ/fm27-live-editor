@@ -4,7 +4,8 @@
              xmlns:c="using:FMOpenEditor.App.Controls"
              x:Class="FMOpenEditor.App.Views.SettingsPanel"
              x:DataType="vm:SettingsViewModel">
-  <StackPanel Spacing="16" Margin="6">
+  <ScrollViewer MaxHeight="620" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Spacing="16" Margin="6,6,12,6">
 
     <StackPanel Spacing="8">
       <TextBlock Classes="eyebrow" Text="APPEARANCE" />
@@ -121,5 +122,6 @@
       <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap" Text="{Binding RecipeStatus}"
                  IsVisible="{Binding RecipeStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
     </StackPanel>
-  </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
 </UserControl>

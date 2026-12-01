@@ -2444,6 +2444,18 @@
         "maxLength": 64,
         "verified": true
       },
+      "AllowLicensedKits": {
+        "offset": "0x2E",
+        "type": "bool",
+        "mask": "0x8",
+        "path": [
+          "0x18",
+          "0x0"
+        ],
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
+      },
       "Finance.Balance": {
         "offset": "0xC",
         "type": "i32",
@@ -2492,6 +2504,37 @@
       "Finance.TransferRevenueRetained": {
         "offset": "0x7D0",
         "type": "i32",
+        "path": [
+          "0x150"
+        ],
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
+      },
+      "Finance.MinTransferBudget": {
+        "offset": "0x7CC",
+        "type": "i32",
+        "path": [
+          "0x150"
+        ],
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
+      },
+      "Finance.CurrentWageBill": {
+        "offset": "0x814",
+        "type": "i32",
+        "path": [
+          "0x150"
+        ],
+        "readOnly": true,
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
+      },
+      "Finance.SugarDaddy": {
+        "offset": "0x34",
+        "type": "u8",
         "path": [
           "0x150"
         ],
@@ -2733,7 +2776,7 @@
         "type": "fmDate",
         "scale": 1,
         "maxLength": 64,
-        "verified": false,
+        "verified": true,
         "path": [
           "0x150"
         ]
@@ -2743,7 +2786,7 @@
         "type": "fmDate",
         "scale": 1,
         "maxLength": 64,
-        "verified": false,
+        "verified": true,
         "path": [
           "0x150"
         ]
@@ -2753,7 +2796,7 @@
         "type": "fmDate",
         "scale": 1,
         "maxLength": 64,
-        "verified": false,
+        "verified": true,
         "path": [
           "0x150"
         ]

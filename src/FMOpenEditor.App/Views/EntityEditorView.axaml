@@ -125,6 +125,12 @@
     <!-- …or who points here (a club's players), each row opening that entity. -->
     <DataTemplate DataType="vm:RelatedListViewModel">
       <DockPanel Margin="8,8,12,8">
+        <TextBox DockPanel.Dock="Top" Classes="search" Watermark="Filter list…" Text="{Binding FilterText, Delay=80}"
+                 IsVisible="{Binding ShowFilterBox}" Margin="0,0,0,8">
+          <TextBox.InnerLeftContent>
+            <c:Icon Kind="search" Size="14" Margin="12,0,-4,0" VerticalAlignment="Center" TextElement.Foreground="{DynamicResource MutedBrush}" />
+          </TextBox.InnerLeftContent>
+        </TextBox>
         <TextBlock DockPanel.Dock="Top" Classes="muted" FontSize="12" Margin="4,0,0,8" Text="{Binding Summary}" />
         <TextBlock DockPanel.Dock="Top" Classes="muted" Margin="4,8" IsVisible="{Binding IsEmpty}" Text="Nobody here yet." />
         <ListBox x:Name="RelatedList" Classes="related" ItemsSource="{Binding Items}" Background="Transparent">
@@ -177,6 +183,7 @@
           </LinearGradientBrush>
         </Border.OpacityMask>
       </Border>
+      <StackPanel>
       <Grid ColumnDefinitions="Auto,*,Auto" Margin="18,18,18,8">
         <Border Width="84" Height="84" Margin="0,0,16,0" VerticalAlignment="Top"
                 IsVisible="{Binding Picture.HasImage}"
@@ -226,6 +233,36 @@
           </Button>
         </StackPanel>
       </Grid>
+      <WrapPanel Margin="18,0,18,8" ItemSpacing="6" LineSpacing="4">
+        <Border Classes="pill" Padding="10,3" VerticalAlignment="Center"
+                IsVisible="{Binding AbilityBadge, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+          <TextBlock Text="{Binding AbilityBadge}" Classes="num" FontSize="12" FontWeight="SemiBold" />
+        </Border>
+        <Button x:Name="CopyIdButton" Classes="ghost" Padding="8,3" Click="OnCopyId"
+                ToolTip.Tip="Copy Unique ID to clipboard">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="copy" Size="12" />
+            <TextBlock Text="{Binding IdBadge}" Classes="num" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Button x:Name="ToggleFreezeButton" Padding="9,3" IsVisible="{Binding CanWatch}"
+                Classes.accent="{Binding IsFrozen}" Command="{Binding ToggleFreezeCommand}"
+                ToolTip.Tip="Restore attributes every 2 seconds if the game lowers or changes them">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="snow" Size="12" />
+            <TextBlock Text="Freeze" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Button x:Name="ToggleOnlyUpButton" Padding="9,3" IsVisible="{Binding CanWatch}"
+                Classes.accent="{Binding IsOnlyUp}" Command="{Binding ToggleOnlyUpCommand}"
+                ToolTip.Tip="Allow attributes to rise, undo any declines">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="up" Size="12" />
+            <TextBlock Text="Only up" FontSize="12" />
+          </StackPanel>
+        </Button>
+      </WrapPanel>
+      </StackPanel>
     </Panel>
     <!-- Content comes from the tab DataTemplates above (field group or related list). -->
     <TabControl x:Name="Tabs" ItemsSource="{Binding Tabs}" SelectedItem="{Binding SelectedGroup}" Padding="10,0">
