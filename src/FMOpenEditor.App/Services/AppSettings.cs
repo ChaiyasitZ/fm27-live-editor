@@ -9,6 +9,22 @@ public enum ThemeChoice
     Night,
 }
 
+public sealed class SavedFilterRule
+{
+    public string Property { get; set; } = "";
+    public string Op { get; set; } = "";
+    public string? Value { get; set; }
+    public string? Value2 { get; set; }
+}
+
+public sealed class SavedSearchDef
+{
+    public string Name { get; set; } = "";
+    public string Kind { get; set; } = "Player";
+    public string? Text { get; set; }
+    public List<SavedFilterRule> Filters { get; set; } = [];
+}
+
 /// <summary>User preferences, kept as JSON next to the user's presets.</summary>
 public sealed class AppSettings
 {
@@ -30,6 +46,18 @@ public sealed class AppSettings
 
     /// <summary>The game's id of the currency amounts are shown in (28 euro, 86 pound, 87 US dollar).</summary>
     public int CurrencyId { get; set; } = 28;
+
+    /// <summary>Automatically balance CA/PA when editing a player's attributes.</summary>
+    public bool AutoAbility { get; set; } = true;
+
+    /// <summary>Write edits straight to the game as they are made instead of staging them.</summary>
+    public bool AutoSave { get; set; }
+
+    /// <summary>Custom visible column keys per EntityKind name (missing or empty = built-in defaults).</summary>
+    public Dictionary<string, List<string>> VisibleColumns { get; set; } = [];
+
+    /// <summary>User-saved custom search filters shown in the Scout bar.</summary>
+    public List<SavedSearchDef> SavedSearches { get; set; } = [];
 
     public static string DefaultPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FMOpenEditor", "settings.json");

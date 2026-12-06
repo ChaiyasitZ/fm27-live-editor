@@ -1,6 +1,6 @@
 name: Release
 
-# Push a version tag (git tag v0.1.0 && git push origin v0.1.0) to build the Windows
+# Push a version tag (git tag v1.5.0 && git push origin v1.5.0) to build the Windows
 # download and publish it as a GitHub release. Run it by hand to rebuild an existing tag.
 on:
   push:
@@ -8,11 +8,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to (re)build, e.g. v0.1.0
+        description: Existing tag to (re)build, e.g. v1.5.0
         required: true
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -29,18 +33,31 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Test
-        run: dotnet test --configuration Release
+        run: dotnet test --configuration Release --nologo
 
-      # The version comes from the tag, so v0.2.0 shows as v0.2.0 in the app. The zip keeps the
+      # The version comes from the tag, so v1.5.0 shows as v1.5.0 in the app. The zip keeps the
       # same name in every release, so .../releases/latest/download/FMOpenEditor-win-x64.zip (the
-      # README's download button) always fetches the newest version.
-      - name: Publish
+      # README's download button) always fetches the newest version, alongside a versioned copy.
+      - name: Publish & Verify
         shell: pwsh
         run: |
           $version = $env:TAG.TrimStart('v')
           dotnet publish src/FMOpenEditor.App -c Release -r win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none `
-            -p:Version=$version -o publish/FMOpenEditor
+            -p:Version=$version -o publish/FMOpenEditor --nologo
+
+          $required = @(
+            'publish/FMOpenEditor/FMOpenEditor.exe',
+            'publish/FMOpenEditor/definitions/fm27-27.0.1.json',
+            'publish/FMOpenEditor/presets/terminate-loan.json'
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path $file)) {
+              Write-Error "Missing expected packaged file: $file"
+              exit 1
+            }
+          }
+
           Copy-Item LICENSE publish/FMOpenEditor/
           @"
           FM OpenEditor $env:TAG
@@ -58,8 +75,13 @@ jobs:
           Repository & releases: https://github.com/${{ github.repository }}
           Based on FM OpenEditor: https://github.com/ElMariones/FM_EDITOR
           "@ | Set-Content -Encoding utf8 "publish/FMOpenEditor/READ ME FIRST.txt"
-          Compress-Archive -Path publish/FMOpenEditor/* -DestinationPath FMOpenEditor-win-x64.zip
-          (Get-FileHash FMOpenEditor-win-x64.zip -Algorithm SHA256).Hash | Set-Content -Encoding ascii FMOpenEditor-win-x64.zip.sha256
+
+          $latestZip = "FMOpenEditor-win-x64.zip"
+          $versionedZip = "FMOpenEditor-$($env:TAG)-win-x64.zip"
+          Compress-Archive -Path publish/FMOpenEditor/* -DestinationPath $latestZip -Force
+          Copy-Item $latestZip $versionedZip -Force
+          $hash = (Get-FileHash $latestZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $latestZip" | Set-Content -Encoding ascii "$latestZip.sha256"
 
       - uses: softprops/action-gh-release@v2
         with:
@@ -67,13 +89,14 @@ jobs:
           name: FM OpenEditor ${{ env.TAG }}
           files: |
             FMOpenEditor-win-x64.zip
+            FMOpenEditor-${{ env.TAG }}-win-x64.zip
             FMOpenEditor-win-x64.zip.sha256
           make_latest: true
           generate_release_notes: true
           body: |
             ## ⬇️ Download
 
-            **[Download FMOpenEditor-win-x64.zip](https://github.com/${{ github.repository }}/releases/download/${{ env.TAG }}/FMOpenEditor-win-x64.zip)** (also under *Assets* below). Windows 10 or 11, 64-bit. Nothing else to install.
+            **[Download FMOpenEditor-win-x64.zip](https://github.com/${{ github.repository }}/releases/download/${{ env.TAG }}/FMOpenEditor-win-x64.zip)** (also under *Assets* below, along with a versioned zip and SHA-256 checksum). Windows 10 or 11, 64-bit. Nothing else to install.
 
             ### How to run it
 

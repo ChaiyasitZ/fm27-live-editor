@@ -90,6 +90,7 @@ public sealed partial class TransferViewModel : ObservableObject
     [ObservableProperty] private bool _moveMoney = true;
 
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasScheduled))] private string? _scheduledText;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasActiveLoan), nameof(CanTerminateLoan))] private string? _loanBannerText;
 
     public bool IsFuture
     {
@@ -101,6 +102,8 @@ public sealed partial class TransferViewModel : ObservableObject
     public bool HasResults => Results.Count > 0;
     public bool HasSearchHint => SearchHint is not null;
     public bool HasScheduled => ScheduledText is not null;
+    public bool HasActiveLoan => LoanBannerText is not null;
+    public bool CanTerminateLoan => HasActiveLoan && _session.Transfers.CanTerminateLoan;
     public bool CanEditWage => _session.CanEdit(EntityKind.Player, "Contract.Wage");
     public bool CanEditExpiry => _session.CanEdit(EntityKind.Player, "Contract.Expiry");
     public bool CanMoveMoney => _session.CanEdit(EntityKind.Club, "Finance.Balance");
@@ -134,6 +137,7 @@ public sealed partial class TransferViewModel : ObservableObject
         var expiry = session.TryRead(player, "Contract.Expiry") as DateOnly?;
         _contractExpiry = (expiry is { } e && e > game.AddMonths(6) ? e : game.AddYears(3)).ToDateTime(TimeOnly.MinValue);
         RefreshScheduled();
+        RefreshLoan();
         Results.CollectionChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(HasResults));
@@ -287,7 +291,35 @@ public sealed partial class TransferViewModel : ObservableObject
         _status($"Cancelled {PlayerName}'s scheduled transfer.");
     }
 
+    [RelayCommand]
+    private void TerminateLoan()
+    {
+        if (!CanTerminateLoan) return;
+        try
+        {
+            _session.Transfers.TerminateLoan(Player);
+            RefreshLoan();
+            OnPropertyChanged(nameof(Problem));
+            OnPropertyChanged(nameof(HasProblem));
+            ConfirmCommand.NotifyCanExecuteChanged();
+            _status(_session.AutoSave
+                ? $"Terminated {PlayerName}'s loan — returned to {CurrentClub}."
+                : $"Terminated {PlayerName}'s loan — returning to {CurrentClub}. You can transfer them now.");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            _status(ex.Message);
+        }
+    }
+
     [RelayCommand] private void Close() => CloseRequested?.Invoke();
+
+    private void RefreshLoan()
+    {
+        LoanBannerText = _session.IsSupported(Player.Kind, "Loan.Club") && _session.TryRead(Player, "Loan.Club") is int loanClubId
+            ? $"{PlayerName} is currently on loan at {_session.NameOf(EntityKind.Club, loanClubId)}. Terminate the loan to return them to {CurrentClub} before transferring."
+            : null;
+    }
 
     private void RefreshScheduled()
     {

@@ -64,6 +64,62 @@ internal sealed class AbilityBalancer(EditorSession session)
         return (int)Math.Round(Math.Clamp((avg - 1.0) / 19.0 * 199.0 + 1.0, 1, 200));
     }
 
+    /// <summary>Computes the player's effective ability rating across every supported position, best first.</summary>
+    public IReadOnlyList<PositionRating> PositionalRatings(Entity entity)
+    {
+        if (entity.Kind != EntityKind.Player) return [];
+        using var batch = (session.Database as Data.LiveDatabase)?.BeginBatchRead();
+        var results = new List<PositionRating>();
+
+        if (Weights is { } weights)
+        {
+            foreach (var (posKey, def) in weights)
+            {
+                var nat = session.IsSupported(EntityKind.Player, posKey) && session.TryRead(entity, posKey) is { } nr
+                    ? (int)Math.Round(Values.ToDouble(nr))
+                    : 0;
+                var sum = def.Const;
+                var ok = true;
+                foreach (var (k, w) in def.Weights)
+                {
+                    if (session.TryRead(entity, k) is not { } raw)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    sum += w * Values.ToDouble(raw);
+                }
+                if (!ok) continue;
+                var label = posKey.StartsWith("Pos.", StringComparison.Ordinal) ? posKey[4..] : posKey;
+                results.Add(new PositionRating(label, (int)Math.Round(Math.Clamp(sum, 1, 200)), nat));
+            }
+        }
+        else
+        {
+            var gkKeys = CountingKeys(entity, keeper: true);
+            var outKeys = CountingKeys(entity, keeper: false);
+            var gkBase = gkKeys.Count > 0 && Average(entity, gkKeys, null) is { } ga ? (ga - 1.0) / 19.0 * 199.0 + 1.0 : 0;
+            var outBase = outKeys.Count > 0 && Average(entity, outKeys, null) is { } oa ? (oa - 1.0) / 19.0 * 199.0 + 1.0 : 0;
+            foreach (var pos in PropertyCatalog.PlayerPositions)
+            {
+                var pk = "Pos." + pos;
+                if (!session.IsSupported(EntityKind.Player, pk) || session.TryRead(entity, pk) is not { } nr) continue;
+                var nat = (int)Math.Round(Values.ToDouble(nr));
+                if (nat <= 0) continue;
+                var rawBase = pos == "GK" ? gkBase : outBase;
+                if (rawBase <= 0) continue;
+                // Weight effective ability by positional familiarity (20 = 100%, 10 = ~75%, 1 = ~52%).
+                var eff = (int)Math.Round(Math.Clamp(rawBase * (0.5 + 0.5 * nat / 20.0), 1, 200));
+                results.Add(new PositionRating(pos, eff, nat));
+            }
+        }
+
+        return results
+            .OrderByDescending(r => r.EffectiveAbility)
+            .ThenByDescending(r => r.NaturalRating)
+            .ToList();
+    }
+
     /// <summary>
     /// Called after <paramref name="key"/> has been set; <paramref name="before"/> is the value it had.
     /// Returns the (key, value) pairs to write, in order.

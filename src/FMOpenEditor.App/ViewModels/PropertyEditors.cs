@@ -1,8 +1,11 @@
 using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
 using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Model;
+using FMOpenEditor.Core.Search;
 
 namespace FMOpenEditor.App.ViewModels;
 
@@ -177,20 +180,21 @@ public sealed record RefOption(int? Id, string Name)
 
 public sealed partial class ReferenceEditorViewModel : PropertyEditorViewModel
 {
-    private sealed record CachedOptions(int Version, IReadOnlyList<RefOption> Options, Dictionary<int, RefOption> ById);
+    private const int MaxPickerResults = 60;
+    private static readonly RefOption NoneOption = new(null, "— none —");
+
+    private sealed record CachedOptions(
+        int Version,
+        IReadOnlyList<RefOption> Options,
+        IReadOnlyList<(RefOption Option, string Normalized)> Entries);
 
     private static readonly ConditionalWeakTable<EditorSession, ConcurrentDictionary<EntityKind, CachedOptions>> Cache = new();
 
     private readonly Action<Entity>? _open;
-    private readonly Dictionary<int, RefOption> _byId;
 
     public ReferenceEditorViewModel(EditorSession s, Entity e, PropertyDef d, Action<Entity>? open = null) : base(s, e, d)
     {
         _open = open;
-        var kind = d.RefKind!.Value;
-        var cached = GetOrBuildOptions(s, kind);
-        Options = cached.Options;
-        _byId = cached.ById;
         Load();
     }
 
@@ -209,26 +213,34 @@ public sealed partial class ReferenceEditorViewModel : PropertyEditorViewModel
 
         var sorted = all
             .Select(x => new RefOption(x.Id, s.NameOf(kind, x.Id)))
-            .OrderBy(o => o.Name)
+            .OrderBy(o => o.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
 
-        var options = new List<RefOption>(sorted.Count + 1) { new(null, "— none —") };
-        var byId = new Dictionary<int, RefOption>(sorted.Count);
+        var options = new List<RefOption>(sorted.Count + 1) { NoneOption };
+        var entries = new List<(RefOption Option, string Normalized)>(sorted.Count);
         foreach (var opt in sorted)
         {
             options.Add(opt);
-            if (opt.Id is { } id) byId.TryAdd(id, opt);
+            entries.Add((opt, SearchEngine.Normalize(opt.Name)));
         }
 
-        var built = new CachedOptions(version, options, byId);
+        var built = new CachedOptions(version, options, entries);
         sessionCache[kind] = built;
         return built;
     }
 
-    public IReadOnlyList<RefOption> Options { get; }
+    public IReadOnlyList<RefOption> Options => GetOrBuildOptions(Session, Def.RefKind!.Value).Options;
+    public ObservableCollection<RefOption> SearchResults { get; } = [];
 
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(CanOpen), nameof(OpenTip))] [NotifyCanExecuteChangedFor(nameof(OpenCommand))]
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(CanOpen), nameof(OpenTip), nameof(DisplayName), nameof(HasSelection))]
+    [NotifyCanExecuteChangedFor(nameof(OpenCommand))]
     private RefOption? _selected;
+
+    [ObservableProperty] private string? _searchText;
+    [ObservableProperty] private string _searchSummary = "";
+
+    public string DisplayName => Selected?.Name ?? NoneOption.Name;
+    public bool HasSelection => Selected?.Id is not null;
 
     /// <summary>Whether there is something to jump to (a value, and a page to show it in).</summary>
     public bool CanOpen => _open is not null && Selected?.Id is not null;
@@ -236,13 +248,81 @@ public sealed partial class ReferenceEditorViewModel : PropertyEditorViewModel
     public string OpenTip => Selected?.Id is null ? "" : $"Open {Selected.Name}";
 
     protected override void LoadValue(object? v) =>
-        Selected = v is int id && _byId.TryGetValue(id, out var opt) ? opt : Options[0];
+        Selected = v is int id ? new RefOption(id, Session.NameOf(Def.RefKind!.Value, id)) : NoneOption;
+
     partial void OnSelectedChanged(RefOption? value)
     {
         if (value is not null) Commit(value.Id);
     }
 
-    [CommunityToolkit.Mvvm.Input.RelayCommand(CanExecute = nameof(CanOpen))]
+    partial void OnSearchTextChanged(string? value) => RefreshSearch();
+
+    /// <summary>Populates the picker's search list on demand (only when the user opens the picker).</summary>
+    public void PrepareSearch()
+    {
+        if (!string.IsNullOrEmpty(SearchText)) SearchText = "";
+        else RefreshSearch();
+    }
+
+    private void RefreshSearch()
+    {
+        var cached = GetOrBuildOptions(Session, Def.RefKind!.Value);
+        SearchResults.Clear();
+        if (string.IsNullOrWhiteSpace(SearchText))
+        {
+            SearchResults.Add(NoneOption);
+            var take = Math.Min(MaxPickerResults, cached.Entries.Count);
+            for (var i = 0; i < take; i++) SearchResults.Add(cached.Entries[i].Option);
+            SearchSummary = cached.Entries.Count > MaxPickerResults
+                ? $"Showing first {MaxPickerResults} of {cached.Entries.Count:N0} — type to search"
+                : $"{cached.Entries.Count:N0} option(s)";
+            return;
+        }
+
+        var q = SearchEngine.Normalize(SearchText);
+        var starts = new List<RefOption>();
+        var contains = new List<RefOption>();
+        var total = 0;
+        foreach (var (opt, norm) in cached.Entries)
+        {
+            if (!norm.Contains(q, StringComparison.Ordinal)) continue;
+            total++;
+            if (norm.StartsWith(q, StringComparison.Ordinal))
+            {
+                if (starts.Count < MaxPickerResults) starts.Add(opt);
+            }
+            else if (starts.Count + contains.Count < MaxPickerResults)
+            {
+                contains.Add(opt);
+            }
+        }
+
+        foreach (var opt in starts) SearchResults.Add(opt);
+        var remaining = MaxPickerResults - starts.Count;
+        for (var i = 0; i < Math.Min(remaining, contains.Count); i++) SearchResults.Add(contains[i]);
+
+        SearchSummary = total == 0 ? "No matches"
+            : total > MaxPickerResults ? $"Showing top {MaxPickerResults} of {total:N0} matches"
+            : $"{total:N0} match(es)";
+    }
+
+    [RelayCommand]
+    private void Choose(RefOption? option)
+    {
+        if (option is null) return;
+        if (Session.Database.WriteProblem(Entity, Def.Key, option.Id) is { } problem)
+        {
+            Error = problem;
+            return;
+        }
+        Error = null;
+        Selected = option;
+    }
+
+    [RelayCommand]
+    private void ClearSelection() => Choose(NoneOption);
+
+    [RelayCommand(CanExecute = nameof(CanOpen))]
     private void Open()
     {
         if (Selected?.Id is { } id && Session.Database.Find(Def.RefKind!.Value, id) is { } target) _open?.Invoke(target);

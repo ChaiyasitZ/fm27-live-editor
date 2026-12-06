@@ -1,24 +1,43 @@
+using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Model;
+using FMOpenEditor.Core.Search;
 
 namespace FMOpenEditor.App.ViewModels;
 
 public sealed class PropertyGroupViewModel : EditorTabViewModel
 {
-    private readonly Func<IReadOnlyList<PropertyEditorViewModel>> _build;
+    private readonly Func<PropertyDef, PropertyEditorViewModel> _create;
+    private readonly Dictionary<string, PropertyEditorViewModel> _byKey = [];
     private IReadOnlyList<PropertyEditorViewModel>? _editors;
 
-    public PropertyGroupViewModel(string name, bool isAttributeGrid, Func<IReadOnlyList<PropertyEditorViewModel>> build) : base(name)
+    public PropertyGroupViewModel(string name, bool isAttributeGrid, IReadOnlyList<PropertyDef> definitions,
+        Func<PropertyDef, PropertyEditorViewModel> create) : base(name)
     {
         IsAttributeGrid = isAttributeGrid;
-        _build = build;
+        Definitions = definitions;
+        _create = create;
     }
 
-    public IReadOnlyList<PropertyEditorViewModel> Editors => _editors ??= _build();
+    public IReadOnlyList<PropertyDef> Definitions { get; }
+
+    public PropertyEditorViewModel GetOrCreateEditor(PropertyDef def)
+    {
+        if (!_byKey.TryGetValue(def.Key, out var editor))
+            _byKey[def.Key] = editor = _create(def);
+        return editor;
+    }
+
+    public IReadOnlyList<PropertyEditorViewModel> Editors => _editors ??= Definitions.Select(GetOrCreateEditor).ToList();
     public bool IsLoaded => _editors is not null;
     public bool IsAttributeGrid { get; }
+
+    public void ReloadLoaded()
+    {
+        foreach (var e in _byKey.Values) e.Load();
+    }
 }
 
 /// <summary>The detail panel: every supported property of one entity, grouped into tabs by category.</summary>
@@ -26,6 +45,7 @@ public sealed partial class EntityEditorViewModel : ObservableObject
 {
     private readonly EditorSession _session;
     private readonly Action<Entity>? _transfer;
+    private readonly Action<Entity>? _findSimilar;
 
     public Entity Entity { get; }
     /// <summary>The field groups (Profile, Technical, …).</summary>
@@ -38,7 +58,17 @@ public sealed partial class EntityEditorViewModel : ObservableObject
     [ObservableProperty] private string _subtitle = "";
     [ObservableProperty] private string? _watchState;
     [ObservableProperty] private string? _abilityBadge;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsOnLoan), nameof(CanTerminateLoan))] private string? _loanBadge;
+    [ObservableProperty] private string? _positionRatingsText;
+    [ObservableProperty] private string? _positionRatingsTooltip;
     [ObservableProperty] private EditorTabViewModel? _selectedGroup;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsFieldSearchActive), nameof(FieldSearchSummary), nameof(HasNoFieldMatches))]
+    private string? _fieldSearchText;
+
+    public ObservableCollection<PropertyEditorViewModel> FilteredEditors { get; } = [];
+    public bool IsFieldSearchActive => !string.IsNullOrWhiteSpace(FieldSearchText);
+    public bool HasNoFieldMatches => IsFieldSearchActive && FilteredEditors.Count == 0;
+    public string FieldSearchSummary => FilteredEditors.Count == 1 ? "1 matching field" : $"{FilteredEditors.Count} matching fields";
 
     /// <summary>The face or badge shown in the header; hidden when the user has none.</summary>
     public EntityPicture Picture { get; }
@@ -47,6 +77,11 @@ public sealed partial class EntityEditorViewModel : ObservableObject
     public bool IsOnlyUp => _session.Watcher.ModeOf(Entity) == WatchMode.OnlyUp;
     public bool IsWatched => IsFrozen || IsOnlyUp;
     public bool CanWatch => Entity.Kind is EntityKind.Player or EntityKind.Staff;
+    public bool IsShortlisted => _session.Shortlist.Contains(Entity);
+    public string ShortlistLabel => IsShortlisted ? "Shortlisted" : "Shortlist";
+    public bool CanFindSimilar => IsPlayer && _findSimilar is not null;
+    public bool IsOnLoan => _session.Transfers.IsOnLoan(Entity);
+    public bool CanTerminateLoan => IsOnLoan && _session.Transfers.CanTerminateLoan;
     public string IdBadge => $"ID {Entity.Id}";
 
     public int UnsupportedCount { get; }
@@ -61,12 +96,14 @@ public sealed partial class EntityEditorViewModel : ObservableObject
     /// <param name="open">Opens another entity (a reference, a related row) in its own page.</param>
     /// <param name="transfer">Opens the Transfer window for a player; no Transfer button without it.</param>
     /// <param name="status">Shows a message in the status bar (copy and paste stats report there).</param>
+    /// <param name="findSimilar">Opens a list of players with a similar attribute profile.</param>
     public EntityEditorViewModel(EditorSession session, Entity entity, RelationIndex? relations, Action<Entity>? open,
-        Action<Entity>? transfer = null, Action<string>? status = null)
+        Action<Entity>? transfer = null, Action<string>? status = null, Action<Entity>? findSimilar = null)
     {
         _session = session;
         _transfer = transfer;
         _status = status;
+        _findSimilar = findSimilar;
         Entity = entity;
         Picture = new EntityPicture(entity, FMOpenEditor.Core.Graphics.GraphicSize.Large);
 
@@ -83,8 +120,8 @@ public sealed partial class EntityEditorViewModel : ObservableObject
             {
                 var defs = g.ToList();
                 var isAttrGrid = defs.Count > 0 && defs.All(d => d.IsAttribute);
-                return new PropertyGroupViewModel(g.Key, isAttrGrid,
-                    () => defs.Select(p => PropertyEditorViewModel.Create(session, entity, p, open)).ToList());
+                return new PropertyGroupViewModel(g.Key, isAttrGrid, defs,
+                    p => PropertyEditorViewModel.Create(session, entity, p, open));
             })
             .ToList();
         var related = relations is null || open is null
@@ -179,13 +216,77 @@ public sealed partial class EntityEditorViewModel : ObservableObject
         RefreshHeader();
     }
 
+    [RelayCommand]
+    private void ToggleShortlist()
+    {
+        var added = _session.Shortlist.Toggle(Entity);
+        _status?.Invoke(added ? $"Added {Title} to shortlist." : $"Removed {Title} from shortlist.");
+        NotifyShortlistChanged();
+    }
+
+    public void NotifyShortlistChanged()
+    {
+        OnPropertyChanged(nameof(IsShortlisted));
+        OnPropertyChanged(nameof(ShortlistLabel));
+    }
+
+    [RelayCommand]
+    private void FindSimilar()
+    {
+        if (CanFindSimilar) _findSimilar!(Entity);
+    }
+
+    [RelayCommand]
+    private void TerminateLoan()
+    {
+        if (!CanTerminateLoan) return;
+        try
+        {
+            _session.Transfers.TerminateLoan(Entity);
+            var parent = _session.TryRead(Entity, "Contract.Club") is int cid ? _session.NameOf(EntityKind.Club, cid) : "their parent club";
+            Reload();
+            _status?.Invoke(_session.AutoSave
+                ? $"Terminated {Title}'s loan — returned to {parent}."
+                : $"Terminated {Title}'s loan — returning to {parent}. Save changes to apply in the game.");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            _status?.Invoke(ex.Message);
+        }
+    }
+
     public void NotifyCopiedId() => _status?.Invoke($"Copied Unique ID {Entity.Id} to clipboard.");
+
+    partial void OnFieldSearchTextChanged(string? value)
+    {
+        FilteredEditors.Clear();
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            var q = SearchEngine.Normalize(value);
+            var raw = value.Trim();
+            foreach (var group in Groups)
+            {
+                foreach (var def in group.Definitions)
+                {
+                    if (SearchEngine.Normalize(def.Label).Contains(q, StringComparison.Ordinal)
+                        || SearchEngine.Normalize(def.Category).Contains(q, StringComparison.Ordinal)
+                        || def.Key.Contains(raw, StringComparison.OrdinalIgnoreCase))
+                    {
+                        FilteredEditors.Add(group.GetOrCreateEditor(def));
+                    }
+                }
+            }
+        }
+        OnPropertyChanged(nameof(FieldSearchSummary));
+        OnPropertyChanged(nameof(HasNoFieldMatches));
+    }
+
+    [RelayCommand]
+    private void ClearFieldSearch() => FieldSearchText = null;
 
     public void Reload()
     {
-        foreach (var g in Groups)
-            if (g.IsLoaded)
-                foreach (var e in g.Editors) e.Load();
+        foreach (var g in Groups) g.ReloadLoaded();
         RefreshHeader();
     }
 
@@ -220,14 +321,35 @@ public sealed partial class EntityEditorViewModel : ObservableObject
             if (_session.RecommendedAbility(Entity) is { } rca)
                 parts.Add($"RCA {rca}");
             AbilityBadge = parts.Count > 0 ? string.Join(" · ", parts) : null;
+            LoanBadge = _session.IsSupported(EntityKind.Player, "Loan.Club") && _session.TryRead(Entity, "Loan.Club") is int loanClubId
+                ? $"On loan at {_session.NameOf(EntityKind.Club, loanClubId)}"
+                : null;
+            var ratings = _session.PositionalRatings(Entity);
+            if (ratings.Count > 0)
+            {
+                PositionRatingsText = "Roles: " + string.Join(" · ", ratings.Take(3).Select(r => $"{r.Position} {r.EffectiveAbility}"));
+                PositionRatingsTooltip = "Best positional suitability (effective ability / natural rating):\n"
+                    + string.Join("\n", ratings.Take(6).Select(r => $"{r.Position}: {r.EffectiveAbility} (nat {r.NaturalRating})"));
+            }
+            else
+            {
+                PositionRatingsText = null;
+                PositionRatingsTooltip = null;
+            }
         }
         else
         {
             AbilityBadge = null;
+            LoanBadge = null;
+            PositionRatingsText = null;
+            PositionRatingsTooltip = null;
         }
         OnPropertyChanged(nameof(IsFrozen));
         OnPropertyChanged(nameof(IsOnlyUp));
         OnPropertyChanged(nameof(IsWatched));
+        OnPropertyChanged(nameof(IsOnLoan));
+        OnPropertyChanged(nameof(CanTerminateLoan));
+        NotifyShortlistChanged();
     }
 
     private string Fmt(string key) =>

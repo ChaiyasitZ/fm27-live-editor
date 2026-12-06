@@ -4,6 +4,7 @@
              xmlns:views="using:FMOpenEditor.App.Views"
              xmlns:presets="using:FMOpenEditor.Core.Presets"
              xmlns:model="using:FMOpenEditor.Core.Model"
+             xmlns:services="using:FMOpenEditor.App.Services"
              xmlns:c="using:FMOpenEditor.App.Controls"
              x:Class="FMOpenEditor.App.Views.BrowserView"
              x:DataType="vm:BrowserViewModel"
@@ -91,9 +92,17 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="presets:Preset">
-                <Button Classes="preset" Content="{Binding Name}" ToolTip.Tip="{Binding Description}"
-                        Command="{Binding #Root.((vm:BrowserViewModel)DataContext).ApplyPresetCommand}"
-                        CommandParameter="{Binding}" />
+                <StackPanel Orientation="Horizontal" Spacing="0" Margin="0,0,6,6">
+                  <Button Classes="preset" Margin="0" Content="{Binding Name}" ToolTip.Tip="{Binding Description}"
+                          Command="{Binding #Root.((vm:BrowserViewModel)DataContext).ApplyPresetCommand}"
+                          CommandParameter="{Binding}" />
+                  <Button Classes="ghost" Padding="4,2" Margin="2,0,0,0" VerticalAlignment="Center"
+                          IsVisible="{Binding !IsBuiltIn}" ToolTip.Tip="Delete custom preset"
+                          Command="{Binding #Root.((vm:BrowserViewModel)DataContext).DeleteUserPresetCommand}"
+                          CommandParameter="{Binding}">
+                    <c:Icon Kind="close" Size="11" />
+                  </Button>
+                </StackPanel>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
@@ -104,10 +113,18 @@
                 <ItemsControl ItemsSource="{Binding OtherPresets}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="presets:Preset">
-                      <Button Classes="ghost" Content="{Binding Name}" ToolTip.Tip="{Binding Description}" HorizontalAlignment="Stretch"
-                              Margin="0,1"
-                              Command="{Binding #Root.((vm:BrowserViewModel)DataContext).ApplyPresetCommand}"
-                              CommandParameter="{Binding}" />
+                      <Grid ColumnDefinitions="*,Auto" Margin="0,1">
+                        <Button Classes="ghost" Content="{Binding Name}" ToolTip.Tip="{Binding Description}" HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Left"
+                                Command="{Binding #Root.((vm:BrowserViewModel)DataContext).ApplyPresetCommand}"
+                                CommandParameter="{Binding}" />
+                        <Button Grid.Column="1" Classes="ghost" Padding="6,4" VerticalAlignment="Center"
+                                IsVisible="{Binding !IsBuiltIn}" ToolTip.Tip="Delete custom preset"
+                                Command="{Binding #Root.((vm:BrowserViewModel)DataContext).DeleteUserPresetCommand}"
+                                CommandParameter="{Binding}">
+                          <c:Icon Kind="close" Size="12" />
+                        </Button>
+                      </Grid>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -116,7 +133,7 @@
           </Button>
         </WrapPanel>
 
-        <!-- Scout quick filters (players) -->
+        <!-- Scout quick filters & user-saved filters -->
         <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4" IsVisible="{Binding HasQuickFilters}">
           <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,10,6">
             <c:Icon Kind="search" Size="14" TextElement.Foreground="{DynamicResource AccentBrush}" />
@@ -131,6 +148,31 @@
                 <Button Classes="chip" Content="{Binding Label}" ToolTip.Tip="{Binding Description}"
                         Command="{Binding #Root.((vm:BrowserViewModel)DataContext).ApplyQuickFilterCommand}"
                         CommandParameter="{Binding}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <ItemsControl ItemsSource="{Binding SavedSearches}" IsVisible="{Binding HasSavedSearches}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="services:SavedSearchDef">
+                <StackPanel Orientation="Horizontal" Spacing="0" Margin="0,0,6,6">
+                  <Button Classes="chip" Margin="0" ToolTip.Tip="Saved custom filter"
+                          Command="{Binding #Root.((vm:BrowserViewModel)DataContext).ApplySavedSearchCommand}"
+                          CommandParameter="{Binding}">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                      <c:Icon Kind="star" Size="11" TextElement.Foreground="{DynamicResource AccentBrush}" />
+                      <TextBlock Text="{Binding Name}" />
+                    </StackPanel>
+                  </Button>
+                  <Button Classes="ghost" Padding="4,2" Margin="2,0,0,0" VerticalAlignment="Center"
+                          ToolTip.Tip="Delete saved filter"
+                          Command="{Binding #Root.((vm:BrowserViewModel)DataContext).DeleteSavedSearchCommand}"
+                          CommandParameter="{Binding}">
+                    <c:Icon Kind="close" Size="11" />
+                  </Button>
+                </StackPanel>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
@@ -173,13 +215,25 @@
                 <StackPanel Orientation="Horizontal" Spacing="6"><c:Icon Kind="search" Size="14" /><TextBlock Text="Search" /></StackPanel>
               </Button>
               <Button Classes="ghost" Content="Clear" Command="{Binding ClearFiltersCommand}" />
+              <Button Content="Save filter…" ToolTip.Tip="Save the current search conditions to the Scout bar">
+                <Button.Flyout>
+                  <Flyout Placement="BottomEdgeAlignedLeft">
+                    <StackPanel Width="240" Spacing="8" Margin="4">
+                      <TextBlock Classes="eyebrow" Text="SAVE FILTER" />
+                      <TextBox Watermark="Filter name (e.g. Fast wingers)" Text="{Binding NewSavedSearchName}" />
+                      <Button Classes="accent" Content="Save to Scout bar" HorizontalAlignment="Right"
+                              Command="{Binding SaveCurrentSearchCommand}" />
+                    </StackPanel>
+                  </Flyout>
+                </Button.Flyout>
+              </Button>
             </StackPanel>
           </StackPanel>
         </Border>
 
         <!-- Mass edit -->
         <Border x:Name="MassPanel" DockPanel.Dock="Top" Classes="inset" Margin="0,0,0,10" IsVisible="{Binding ShowMassEdit}">
-          <StackPanel Orientation="Horizontal" Spacing="6">
+          <WrapPanel ItemSpacing="6" LineSpacing="6">
             <TextBlock Text="For the selected rows:" VerticalAlignment="Center" FontWeight="Medium" />
             <ComboBox ItemsSource="{Binding EditableProperties}" SelectedItem="{Binding MassProperty}" Width="230">
               <ComboBox.ItemTemplate>
@@ -194,7 +248,20 @@
             <TextBox Text="{Binding MassValue}" Width="140" Watermark="value" IsVisible="{Binding IsMassText}" />
             <Button Classes="accent" Command="{Binding ApplyMassEditCommand}"
                     Content="{Binding SelectedCount, StringFormat='Apply to {0}'}" />
-          </StackPanel>
+            <Button Content="Save as preset…" ToolTip.Tip="Save this mass edit rule as a reusable preset">
+              <Button.Flyout>
+                <Flyout Placement="BottomEdgeAlignedLeft">
+                  <StackPanel Width="250" Spacing="8" Margin="4">
+                    <TextBlock Classes="eyebrow" Text="SAVE CUSTOM PRESET" />
+                    <TextBox Watermark="Preset name (e.g. Boost pace +2)" Text="{Binding NewPresetName}" />
+                    <CheckBox Content="Show in quick presets bar" IsChecked="{Binding NewPresetQuick}" />
+                    <Button Classes="accent" Content="Save preset" HorizontalAlignment="Right"
+                            Command="{Binding SaveMassEditAsPresetCommand}" />
+                  </StackPanel>
+                </Flyout>
+              </Button.Flyout>
+            </Button>
+          </WrapPanel>
         </Border>
 
         <Panel>
@@ -203,8 +270,16 @@
                     GridLinesVisibility="Horizontal" HeadersVisibility="Column">
             <DataGrid.ContextMenu>
               <ContextMenu>
+                <MenuItem Header="Add to shortlist" Command="{Binding AddToShortlistCommand}">
+                  <MenuItem.Icon><c:Icon Kind="star" Size="15" /></MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Header="Remove from shortlist" Command="{Binding RemoveFromShortlistCommand}" />
+                <Separator />
                 <MenuItem Header="Transfer…" Command="{Binding TransferCommand}" IsVisible="{Binding CanTransfer}">
                   <MenuItem.Icon><c:Icon Kind="transfer" Size="15" /></MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Header="Terminate loan" Command="{Binding TerminateLoanCommand}" IsVisible="{Binding CanTerminateLoan}">
+                  <MenuItem.Icon><c:Icon Kind="discard" Size="15" /></MenuItem.Icon>
                 </MenuItem>
                 <MenuItem Header="Release on a free" Command="{Binding ReleaseOnFreeCommand}" IsVisible="{Binding IsPeople}" />
                 <Separator IsVisible="{Binding IsPeople}" />

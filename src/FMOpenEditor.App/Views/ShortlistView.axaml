@@ -1,0 +1,74 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FMOpenEditor.App.ViewModels"
+             xmlns:c="using:FMOpenEditor.App.Controls"
+             x:Class="FMOpenEditor.App.Views.ShortlistView"
+             x:DataType="vm:ShortlistViewModel"
+             x:Name="Root">
+  <Border Classes="glass" Padding="20,18">
+    <DockPanel>
+      <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,16">
+        <Border Classes="tile" Margin="0,2,14,0" VerticalAlignment="Top"><c:Icon Kind="star" Size="19" /></Border>
+        <StackPanel Grid.Column="1" Spacing="4">
+          <TextBlock Classes="h1" Text="Shortlist" />
+          <TextBlock Classes="muted" TextWrapping="Wrap" MaxWidth="760" HorizontalAlignment="Left"
+                     Text="Bookmark transfer targets, wonderkids, staff or clubs for this save. Saved per career alongside your watch list. Click any name to jump straight to their editor." />
+        </StackPanel>
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+          <Button Command="{Binding CompareTopTwoCommand}" IsVisible="{Binding CanCompareTopTwo}"
+                  ToolTip.Tip="Compare the top two shortlisted players side by side">
+            <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Kind="compare" Size="15" /><TextBlock Text="Compare top 2" /></StackPanel>
+          </Button>
+          <Button Command="{Binding ClearCommand}" IsVisible="{Binding HasItems}">
+            <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Kind="discard" Size="15" /><TextBlock Text="Clear shortlist" /></StackPanel>
+          </Button>
+        </StackPanel>
+      </Grid>
+
+      <Panel>
+        <StackPanel IsVisible="{Binding IsEmpty}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
+          <c:Mascot Width="110" Height="110" HorizontalAlignment="Center" />
+          <TextBlock Classes="h2" Text="Your shortlist is empty" HorizontalAlignment="Center" />
+          <TextBlock Classes="muted" Text="Press Shortlist on any profile or right-click a row in a list to bookmark it here." HorizontalAlignment="Center" />
+        </StackPanel>
+
+        <ScrollViewer IsVisible="{Binding HasItems}">
+          <ItemsControl ItemsSource="{Binding Items}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:ShortlistItem">
+                <Border Classes="inset lift" Padding="14,10" Margin="0,0,0,8">
+                  <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto">
+                    <Border Width="34" Height="34" CornerRadius="17" ClipToBounds="True" Margin="0,0,12,0"
+                            Background="{DynamicResource FieldBrush}" IsVisible="{Binding Picture.HasImage}">
+                      <Image Source="{Binding Picture.Image}" Stretch="UniformToFill" RenderOptions.BitmapInterpolationMode="HighQuality" />
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                      <Button Classes="ghost" HorizontalAlignment="Left" Padding="4,1" ToolTip.Tip="Open editor"
+                              Command="{Binding #Root.((vm:ShortlistViewModel)DataContext).OpenCommand}"
+                              CommandParameter="{Binding}">
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                      </Button>
+                      <TextBlock Classes="muted" FontSize="12" Margin="4,0,0,0" Text="{Binding Detail}"
+                                 TextTrimming="CharacterEllipsis"
+                                 IsVisible="{Binding Detail, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                    </StackPanel>
+                    <Border Grid.Column="2" Classes="pill" Padding="8,3" Margin="8,0" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding KindLabel}" FontSize="11.5" Classes="muted" />
+                    </Border>
+                    <Border Grid.Column="3" Classes="pill" Padding="9,3" Margin="0,0,10,0" VerticalAlignment="Center"
+                            IsVisible="{Binding HasBadge}">
+                      <TextBlock Text="{Binding Badge}" Classes="num" FontSize="12" FontWeight="SemiBold" />
+                    </Border>
+                    <Button Grid.Column="4" Classes="ghost" Content="Remove"
+                            Command="{Binding #Root.((vm:ShortlistViewModel)DataContext).RemoveCommand}"
+                            CommandParameter="{Binding}" />
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </Panel>
+    </DockPanel>
+  </Border>
+</UserControl>

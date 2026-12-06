@@ -50,11 +50,13 @@ public sealed partial class ColumnOption : ObservableObject
 public sealed partial class BrowserViewModel : ObservableObject
 {
     private readonly EditorSession _session;
+    private readonly PresetLibrary _presets;
     private readonly Action<string> _status;
     private readonly Action<Entity, Entity> _compare;
     private readonly Action<Entity> _navigate;
     private readonly RelationIndex? _relations;
     private readonly Action<Entity>? _transfer;
+    private readonly Action<Entity>? _findSimilar;
     private readonly Func<IReadOnlyList<Entity>>? _source;
     private List<EntityRow> _selection = [];
     private bool _refreshQueued;
@@ -79,11 +81,13 @@ public sealed partial class BrowserViewModel : ObservableObject
     public ObservableCollection<FilterRowViewModel> Filters { get; } = [];
     public IReadOnlyList<PropertyDef> FilterProperties { get; }
     public IReadOnlyList<PropertyDef> EditableProperties { get; }
-    public IReadOnlyList<Preset> QuickPresets { get; }
-    public IReadOnlyList<Preset> OtherPresets { get; }
+    [ObservableProperty] private IReadOnlyList<Preset> _quickPresets = [];
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasOtherPresets))] private IReadOnlyList<Preset> _otherPresets = [];
     public bool HasOtherPresets => OtherPresets.Count > 0;
     public IReadOnlyList<QuickFilterOption> QuickFilters { get; }
-    public bool HasQuickFilters => QuickFilters.Count > 0;
+    public ObservableCollection<SavedSearchDef> SavedSearches { get; } = [];
+    public bool HasSavedSearches => SavedSearches.Count > 0;
+    public bool HasQuickFilters => QuickFilters.Count > 0 || SavedSearches.Count > 0;
     public IReadOnlyList<PresetOpOption> MassOps => PresetOpOption.All;
     public bool IsPeople => Kind is EntityKind.Player or EntityKind.Staff;
     public bool IsMassBool => MassProperty?.Kind == ValueKind.Boolean;
@@ -106,13 +110,19 @@ public sealed partial class BrowserViewModel : ObservableObject
     [ObservableProperty] private PresetOpOption _massOp = PresetOpOption.All[0];
     [ObservableProperty] private string? _massValue;
     [ObservableProperty] private int _massChoiceIndex;
+    [ObservableProperty] private string? _newPresetName;
+    [ObservableProperty] private bool _newPresetQuick;
+    [ObservableProperty] private string? _newSavedSearchName;
 
     public BrowserViewModel(EditorSession session, EntityKind kind, PresetLibrary presets,
         Action<string> status, Action<Entity, Entity> compare, Action<Entity>? navigate = null, RelationIndex? relations = null,
-        Action<Entity>? transfer = null, Func<IReadOnlyList<Entity>>? source = null, string? title = null)
+        Action<Entity>? transfer = null, Func<IReadOnlyList<Entity>>? source = null, string? title = null,
+        Action<Entity>? findSimilar = null, bool preserveOrder = false)
     {
         _transfer = transfer;
+        _findSimilar = findSimilar;
         _session = session;
+        _presets = presets;
         _status = status;
         _compare = compare;
         _navigate = navigate ?? Open;
@@ -137,27 +147,43 @@ public sealed partial class BrowserViewModel : ObservableObject
             options.Add(new ColumnOption(extra, defaultVisible: false, isLocked: false, OnColumnVisibilityChanged));
         }
         AvailableColumns = options;
-        Columns = defaults;
+        if (AppServices.Settings.VisibleColumns.TryGetValue(kind.ToString(), out var savedCols) && savedCols.Count > 0)
+        {
+            var savedSet = savedCols.ToHashSet(StringComparer.Ordinal);
+            _suppressColumnUpdate = true;
+            try
+            {
+                foreach (var opt in options) opt.IsVisible = opt.IsLocked || savedSet.Contains(opt.Def.Key);
+            }
+            finally
+            {
+                _suppressColumnUpdate = false;
+            }
+            var restored = options.Where(c => c.IsVisible || c.IsLocked).Select(c => c.Def).ToList();
+            Columns = restored.Count > 1 ? restored : defaults;
+        }
+        else
+        {
+            Columns = defaults;
+        }
         FilterProperties = PropertyCatalog.For(kind).Where(p => session.IsSupported(kind, p.Key)).ToList();
         EditableProperties = PropertyCatalog.For(kind).Where(p => session.CanEdit(kind, p.Key)).ToList();
         _massProperty = EditableProperties.FirstOrDefault();
 
-        // Best first: people by current ability, clubs by bank balance.
+        // Best first: people by current ability, clubs by bank balance (unless the caller wants source order kept).
         var defaultSort = kind switch
         {
             EntityKind.Player or EntityKind.Staff => "CurrentAbility",
             EntityKind.Club => "Finance.Balance",
             _ => null,
         };
-        if (defaultSort is not null && Columns.Any(c => c.Key == defaultSort))
+        if (!preserveOrder && defaultSort is not null && Columns.Any(c => c.Key == defaultSort))
         {
             _sortKey = defaultSort;
             _sortDescending = true;
         }
 
-        var forKind = presets.Presets.Where(p => p.Target == kind).ToList();
-        QuickPresets = forKind.Where(p => p.Quick).ToList();
-        OtherPresets = forKind.Where(p => !p.Quick).ToList();
+        ReloadPresets();
 
         var qf = new List<QuickFilterOption>();
         if (kind == EntityKind.Player)
@@ -170,11 +196,16 @@ public sealed partial class BrowserViewModel : ObservableObject
                 qf.Add(new("expiring", "Expiring (6m)", "Contract expires within the next 6 months"));
             if (FilterProperties.Any(p => p.Key == "Contract.TransferListed"))
                 qf.Add(new("transfer-listed", "Transfer listed", "Players currently listed for transfer"));
+            if (FilterProperties.Any(p => p.Key == "Loan.Club"))
+                qf.Add(new("on-loan", "On loan", "Players currently out on loan at another club"));
             if (FilterProperties.Any(p => p.Key == "IsInjured"))
                 qf.Add(new("injured", "Injured", "Players with an active injury"));
         }
         QuickFilters = qf;
+        ReloadSavedSearches();
 
+        _presets.Changed += OnPresetsChanged;
+        session.Shortlist.Changed += OnShortlistChanged;
         session.ValuesChanged += QueueRefresh;
         session.CopiedStatsChanged += () => Editor?.NotifyCopiedStats();
         ImageService.Instance.Changed += OnPicturesChanged;
@@ -234,6 +265,7 @@ public sealed partial class BrowserViewModel : ObservableObject
         EntityKind.Player =>
         [
             new("Morale", "Morale", 64),
+            new("Loan.Club", "On loan", 130),
             new("Condition", "Cond", 64),
             new("MatchSharpness", "Sharp", 64),
             new("IsInjured", "Injured", 68),
@@ -270,7 +302,17 @@ public sealed partial class BrowserViewModel : ObservableObject
     private void OnColumnVisibilityChanged()
     {
         if (_suppressColumnUpdate) return;
+        ApplyColumns(persist: true);
+    }
+
+    private void ApplyColumns(bool persist)
+    {
         Columns = AvailableColumns.Where(c => c.IsVisible || c.IsLocked).Select(c => c.Def).ToList();
+        if (persist)
+        {
+            AppServices.Settings.VisibleColumns[Kind.ToString()] = Columns.Select(c => c.Key).ToList();
+            AppServices.Settings.Save();
+        }
         foreach (var r in Rows) r.Refresh(_session, Columns);
         ColumnsChanged?.Invoke();
     }
@@ -287,7 +329,9 @@ public sealed partial class BrowserViewModel : ObservableObject
         {
             _suppressColumnUpdate = false;
         }
-        OnColumnVisibilityChanged();
+        AppServices.Settings.VisibleColumns.Remove(Kind.ToString());
+        AppServices.Settings.Save();
+        ApplyColumns(persist: false);
     }
 
     /// <summary>Exports the current visible rows and columns to a UTF-8 BOM CSV file.</summary>
@@ -322,10 +366,13 @@ public sealed partial class BrowserViewModel : ObservableObject
         if (Editor?.Entity != first.Entity) Editor = NewEditor(first.Entity);
     }
 
-    private EntityEditorViewModel NewEditor(Entity entity) => new(_session, entity, _relations, _navigate, _transfer, _status);
+    private EntityEditorViewModel NewEditor(Entity entity) => new(_session, entity, _relations, _navigate, _transfer, _status, _findSimilar);
 
     /// <summary>Players can be moved to another club from the row menu.</summary>
     public bool CanTransfer => _transfer is not null && Kind == EntityKind.Player && _session.Transfers.CanTransfer;
+
+    /// <summary>Active loans can be terminated from the row menu.</summary>
+    public bool CanTerminateLoan => Kind == EntityKind.Player && _session.Transfers.CanTerminateLoan;
 
     /// <summary>Raised when <see cref="Open"/> wants the grid to select and show a row.</summary>
     public event Action<EntityRow>? RevealRequested;
@@ -536,6 +583,9 @@ public sealed partial class BrowserViewModel : ObservableObject
             case "transfer-listed":
                 AddRow("Contract.TransferListed", FilterOp.Equals, "yes");
                 break;
+            case "on-loan":
+                AddRow("Loan.Club", FilterOp.IsNotEmpty);
+                break;
             case "injured":
                 AddRow("IsInjured", FilterOp.Equals, "yes");
                 break;
@@ -563,6 +613,126 @@ public sealed partial class BrowserViewModel : ObservableObject
 
     [RelayCommand] private void ToggleMassEdit() => ShowMassEdit = !ShowMassEdit;
 
+    private void ReloadPresets()
+    {
+        var forKind = _presets.Presets.Where(p => p.Target == Kind).ToList();
+        QuickPresets = forKind.Where(p => p.Quick).ToList();
+        OtherPresets = forKind.Where(p => !p.Quick).ToList();
+    }
+
+    private void OnPresetsChanged()
+    {
+        if (Dispatcher.UIThread.CheckAccess()) ReloadPresets();
+        else Dispatcher.UIThread.Post(ReloadPresets);
+    }
+
+    private void OnShortlistChanged()
+    {
+        if (Dispatcher.UIThread.CheckAccess()) Editor?.NotifyShortlistChanged();
+        else Dispatcher.UIThread.Post(() => Editor?.NotifyShortlistChanged());
+    }
+
+    private void ReloadSavedSearches()
+    {
+        SavedSearches.Clear();
+        foreach (var s in AppServices.Settings.SavedSearches
+            .Where(x => string.Equals(x.Kind, Kind.ToString(), StringComparison.OrdinalIgnoreCase)))
+        {
+            SavedSearches.Add(s);
+        }
+        OnPropertyChanged(nameof(HasSavedSearches));
+        OnPropertyChanged(nameof(HasQuickFilters));
+    }
+
+    [RelayCommand]
+    private void SaveCurrentSearch()
+    {
+        var name = NewSavedSearchName?.Trim();
+        if (string.IsNullOrEmpty(name))
+        {
+            _status("Enter a name for the saved filter first.");
+            return;
+        }
+        if (!TryBuildFilters(out _)) return;
+
+        var rules = Filters
+            .Where(f => f.SelectedProperty is not null && (!f.NeedsValue || !string.IsNullOrWhiteSpace(f.Value)))
+            .Select(f => new SavedFilterRule
+            {
+                Property = f.SelectedProperty!.Key,
+                Op = f.Op.Op.ToString(),
+                Value = f.NeedsValue ? f.Value : null,
+                Value2 = f.NeedsSecondValue ? f.Value2 : null,
+            })
+            .ToList();
+        if (rules.Count == 0 && string.IsNullOrWhiteSpace(SearchText))
+        {
+            _status("Add at least one search term or condition before saving.");
+            return;
+        }
+
+        var kindName = Kind.ToString();
+        AppServices.Settings.SavedSearches.RemoveAll(s =>
+            string.Equals(s.Kind, kindName, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+        AppServices.Settings.SavedSearches.Add(new SavedSearchDef
+        {
+            Name = name,
+            Kind = kindName,
+            Text = string.IsNullOrWhiteSpace(SearchText) ? null : SearchText.Trim(),
+            Filters = rules,
+        });
+        AppServices.Settings.Save();
+        ReloadSavedSearches();
+        ActiveQuickFilter = "saved:" + name;
+        NewSavedSearchName = null;
+        _status($"Saved filter \"{name}\" to the Scout bar.");
+    }
+
+    [RelayCommand]
+    private void ApplySavedSearch(SavedSearchDef? def)
+    {
+        if (def is null) return;
+        var key = "saved:" + def.Name;
+        if (ActiveQuickFilter == key)
+        {
+            ClearFilters();
+            return;
+        }
+        ActiveQuickFilter = key;
+        Filters.Clear();
+        foreach (var rule in def.Filters)
+        {
+            if (FilterProperties.FirstOrDefault(p => p.Key == rule.Property) is not { } prop) continue;
+            var op = Enum.TryParse<FilterOp>(rule.Op, ignoreCase: true, out var parsed)
+                ? OpOption.All.FirstOrDefault(o => o.Op == parsed) ?? OpOption.All[0]
+                : OpOption.All[0];
+            Filters.Add(new FilterRowViewModel(_session, FilterProperties)
+            {
+                SelectedProperty = prop,
+                Op = op,
+                Value = rule.Value,
+                Value2 = rule.Value2,
+            });
+        }
+        SearchText = def.Text;
+        Search();
+    }
+
+    [RelayCommand]
+    private void DeleteSavedSearch(SavedSearchDef? def)
+    {
+        if (def is null) return;
+        var removed = AppServices.Settings.SavedSearches.RemoveAll(s =>
+            string.Equals(s.Kind, def.Kind, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(s.Name, def.Name, StringComparison.OrdinalIgnoreCase));
+        if (removed == 0) return;
+        AppServices.Settings.Save();
+        ReloadSavedSearches();
+        if (ActiveQuickFilter == "saved:" + def.Name) ActiveQuickFilter = null;
+        _status($"Deleted saved filter \"{def.Name}\".");
+    }
+
     [RelayCommand]
     private void ApplyPreset(Preset preset)
     {
@@ -574,6 +744,23 @@ public sealed partial class BrowserViewModel : ObservableObject
         }
         var r = PresetEngine.Apply(_session, preset, targets);
         _status(Describe(preset.Name, r));
+    }
+
+    private object? ResolveMassEditValue()
+    {
+        if (MassProperty is null) throw new InvalidOperationException("Pick a property first.");
+        if (IsMassBool) return MassChoiceIndex == 0;
+        if (IsMassChoice) return Math.Clamp(MassChoiceIndex, 0, Math.Max(0, MassChoiceOptions.Count - 1));
+        if (MassProperty.Kind == ValueKind.Money && MassOp.Op != PresetOp.Multiply && MassValue is not null)
+            return ValueParser.ParseMoney(MassValue);
+        if (MassOp.Op is PresetOp.Add or PresetOp.Multiply)
+        {
+            if (string.IsNullOrWhiteSpace(MassValue)
+                || !double.TryParse(MassValue.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var num))
+                throw new FormatException($"'{MassValue}' isn't a valid number.");
+            return num;
+        }
+        return ValueParser.Parse(_session, MassProperty, MassValue);
     }
 
     [RelayCommand]
@@ -588,15 +775,7 @@ public sealed partial class BrowserViewModel : ObservableObject
         }
         try
         {
-            object? value = IsMassBool
-                ? MassChoiceIndex == 0
-                : IsMassChoice
-                    ? Math.Clamp(MassChoiceIndex, 0, Math.Max(0, MassChoiceOptions.Count - 1))
-                    : MassProperty.Kind == ValueKind.Money && MassOp.Op != PresetOp.Multiply && MassValue is not null
-                        ? ValueParser.ParseMoney(MassValue)
-                        : MassOp.Op is PresetOp.Add or PresetOp.Multiply
-                            ? MassValue
-                            : ValueParser.Parse(_session, MassProperty, MassValue);
+            var value = ResolveMassEditValue();
             var r = PresetEngine.MassEdit(_session, targets, MassProperty.Key, MassOp.Op, value);
             _status(Describe($"Mass edit of {MassProperty.Label}", r));
         }
@@ -604,6 +783,71 @@ public sealed partial class BrowserViewModel : ObservableObject
         {
             _status(ex.Message);
         }
+    }
+
+    [RelayCommand]
+    private void SaveMassEditAsPreset()
+    {
+        var name = NewPresetName?.Trim();
+        if (string.IsNullOrEmpty(name))
+        {
+            _status("Enter a name for the custom preset first.");
+            return;
+        }
+        if (MassProperty is null) return;
+        try
+        {
+            var value = ResolveMassEditValue();
+            var preset = new Preset
+            {
+                Name = name,
+                Description = $"Custom: {MassProperty.Label} ({MassOp.Label} {value})",
+                Target = Kind,
+                Category = PropertyCatalog.Plural(Kind),
+                Order = 50,
+                Quick = NewPresetQuick,
+                Actions = [new PresetAction { Property = MassProperty.Key, Op = MassOp.Op, Value = value }],
+            };
+            _presets.SaveUserPreset(preset);
+            NewPresetName = null;
+            _status($"Saved custom preset \"{preset.Name}\".");
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidOperationException or NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            _status(ex.Message);
+        }
+    }
+
+    [RelayCommand]
+    private void DeleteUserPreset(Preset? preset)
+    {
+        if (preset is null) return;
+        if (_presets.DeleteUserPreset(preset))
+            _status($"Deleted custom preset \"{preset.Name}\".");
+    }
+
+    [RelayCommand]
+    private void AddToShortlist()
+    {
+        var added = 0;
+        foreach (var e in SelectedEntities)
+        {
+            if (_session.Shortlist.Add(e)) added++;
+        }
+        _status(added > 0 ? $"Added {added} item(s) to shortlist." : "Selected item(s) are already in the shortlist.");
+        Editor?.NotifyShortlistChanged();
+    }
+
+    [RelayCommand]
+    private void RemoveFromShortlist()
+    {
+        var removed = 0;
+        foreach (var e in SelectedEntities)
+        {
+            if (_session.Shortlist.Remove(e)) removed++;
+        }
+        _status(removed > 0 ? $"Removed {removed} item(s) from shortlist." : "None of the selected items were in the shortlist.");
+        Editor?.NotifyShortlistChanged();
     }
 
     [RelayCommand]
@@ -626,6 +870,30 @@ public sealed partial class BrowserViewModel : ObservableObject
             return;
         }
         if (CanTransfer) _transfer!(_selection[0].Entity);
+    }
+
+    [RelayCommand]
+    private void TerminateLoan()
+    {
+        var n = 0;
+        string? firstProblem = null;
+        foreach (var e in SelectedEntities)
+        {
+            if (!_session.Transfers.IsOnLoan(e)) continue;
+            if (_session.Transfers.TerminateLoanProblem(e) is { } p)
+            {
+                firstProblem ??= p;
+                continue;
+            }
+            _session.Transfers.TerminateLoan(e);
+            n++;
+        }
+        Editor?.Reload();
+        _status(n > 0
+            ? _session.AutoSave
+                ? $"Terminated {n} loan(s)."
+                : $"Terminated {n} loan(s). Save changes to apply in the game."
+            : firstProblem ?? "None of the selected players are out on loan.");
     }
 
     [RelayCommand]
@@ -688,6 +956,8 @@ public sealed partial class BrowserViewModel : ObservableObject
     public void Detach()
     {
         _searchCts?.Cancel();
+        _presets.Changed -= OnPresetsChanged;
+        _session.Shortlist.Changed -= OnShortlistChanged;
         _session.ValuesChanged -= QueueRefresh;
         ImageService.Instance.Changed -= OnPicturesChanged;
     }

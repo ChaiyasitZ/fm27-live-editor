@@ -58,6 +58,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public ObservableCollection<NavItem> Nav { get; } = [];
     public ObservableCollection<PendingChangeItem> PendingItems { get; } = [];
     private NavItem? _watchNav;
+    private NavItem? _shortlistNav;
+    private NavItem? _similarNav;
 
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsConnected), nameof(ConnectionLabel))]
     private EditorSession? _session;
@@ -106,7 +108,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _watchTimer.Tick += async (_, _) => await RunWatchTickAsync();
         _watchTimer.Start();
 
-        Settings = new SettingsViewModel(StartGraphics, OnCurrencyChanged, CopyDiagnostics, p => ExportRecipe(p), p => ImportRecipe(p));
+        _autoSave = AppServices.Settings.AutoSave;
+        Settings = new SettingsViewModel(StartGraphics, OnCurrencyChanged, CopyDiagnostics,
+            p => ExportRecipe(p), p => ImportRecipe(p),
+            v => { if (Session is not null) Session.AutoAbility = v; });
         ImageService.Instance.Changed += OnGraphicsChanged;
         IsNight = AppServices.IsNight;
         if (Avalonia.Application.Current is { } app)
@@ -201,6 +206,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     partial void OnAutoSaveChanged(bool value)
     {
+        AppServices.Settings.AutoSave = value;
+        AppServices.Settings.Save();
         if (Session is null) return;
         Session.AutoSave = value;
         if (value && Session.Changes.Count > 0) Save();
@@ -310,17 +317,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _liveModuleInfo = moduleInfo;
         _liveModuleBase = moduleBase;
         _liveModuleSize = moduleSize;
-        var session = new EditorSession(db) { AutoSave = AutoSave };
+        var session = new EditorSession(db) { AutoSave = AutoSave, AutoAbility = AppServices.Settings.AutoAbility };
         session.Changes.Changed += UpdatePending;
         if (db.IsLive)
         {
             _sessionStatePath = SessionStateStore.PathForSave(session);
             _pendingSavedState = SessionStateStore.Load(_sessionStatePath);
             var (matchingWatches, matchingTransfers) = _pendingSavedState.CountMatches(session);
-            if (matchingWatches > 0 || matchingTransfers > 0)
+            var matchingBookmarks = _pendingSavedState.CountMatchingBookmarks(session);
+            if (matchingWatches > 0 || matchingTransfers > 0 || matchingBookmarks > 0)
             {
                 HasRestorableState = true;
-                RestorableStatePrompt = $"Restore {matchingWatches} watch(es) and {matchingTransfers} scheduled transfer(s) from your last session on this save?";
+                var bits = new List<string>();
+                if (matchingWatches > 0) bits.Add($"{matchingWatches} watch(es)");
+                if (matchingTransfers > 0) bits.Add($"{matchingTransfers} scheduled transfer(s)");
+                if (matchingBookmarks > 0) bits.Add($"{matchingBookmarks} shortlist item(s)");
+                RestorableStatePrompt = $"Restore {string.Join(", ", bits)} from your last session on this save?";
                 _sessionStateSyncEnabled = false;
             }
             else
@@ -336,6 +348,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
             session.Watcher.Changed += SaveSessionState;
             session.Transfers.Changed += SaveSessionState;
+            session.Shortlist.Changed += SaveSessionState;
         }
         Session = session;
         if (db.IsLive) _ = session.WarmUpAsync();
@@ -386,20 +399,26 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         session.Watcher.Changed += UpdateWatchBadge;
         session.Transfers.Changed += UpdateWatchBadge;
-        _watchNav = new NavItem("Watch list", "snow", () => new WatchListViewModel(session, Navigate), "TOOLS");
+        session.Shortlist.Changed += UpdateShortlistBadge;
+        _shortlistNav = new NavItem("Shortlist", "star",
+            () => new ShortlistViewModel(session, Navigate, (a, b) => CompareRequested?.Invoke(new CompareViewModel(session, a, b)), s => Status = s), "TOOLS");
+        Nav.Add(_shortlistNav);
+        _watchNav = new NavItem("Watch list", "snow", () => new WatchListViewModel(session, Navigate));
         Nav.Add(_watchNav);
         Nav.Add(new NavItem("Research", "flask", () => new ResearchViewModel(_liveMemory, _liveModuleInfo, _liveModuleBase, _liveModuleSize)));
         SelectedNav = Nav[0];
+        UpdateShortlistBadge();
         UpdateWatchBadge();
         UpdatePending();
         Status = $"Opened {db.DisplayName}: {db.GetAll(EntityKind.Player).Count:N0} players, {db.GetAll(EntityKind.Club).Count:N0} clubs.";
     }
 
-    private BrowserViewModel NewBrowser(EntityKind kind, Func<IReadOnlyList<Entity>>? source = null, string? title = null)
+    private BrowserViewModel NewBrowser(EntityKind kind, Func<IReadOnlyList<Entity>>? source = null, string? title = null, bool preserveOrder = false)
     {
         var browser = new BrowserViewModel(Session!, kind, Presets, s => Status = s,
             (a, b) => CompareRequested?.Invoke(new CompareViewModel(Session!, a, b)), Navigate, _relations,
-            p => TransferRequested?.Invoke(new TransferViewModel(Session!, p, s => Status = s)), source, title);
+            p => TransferRequested?.Invoke(new TransferViewModel(Session!, p, s => Status = s)), source, title,
+            ShowSimilarPlayers, preserveOrder);
         // Opening a row is a step in the history too, so Back returns to the previous player.
         browser.PropertyChanged += (_, e) =>
         {
@@ -506,6 +525,40 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _forward.Clear();
         _here = null;
         UpdateHistory();
+    }
+
+    private void ShowSimilarPlayers(Entity target)
+    {
+        if (Session is not { } s || target.Kind != EntityKind.Player) return;
+        var matches = PlayerScouting.FindSimilar(s, target, 30);
+        var name = s.NameOf(target.Kind, target.Id);
+        if (matches.Count == 0)
+        {
+            Status = $"No similar players found for {name}.";
+            return;
+        }
+        var players = matches.Select(m => m.Player).ToList();
+        if (_similarNav is not null)
+        {
+            if (_pages.Remove(_similarNav, out var oldPage) && oldPage is BrowserViewModel ob) ob.Detach();
+            Nav.Remove(_similarNav);
+        }
+        var title = $"Similar · {name}";
+        _similarNav = new NavItem(title, "search", () => NewBrowser(EntityKind.Player, () => players, title, preserveOrder: true));
+        Nav.Add(_similarNav);
+        SelectedNav = _similarNav;
+        Status = $"Found {matches.Count} players most similar to {name} (top match {matches[0].SimilarityPercent:0.#}%).";
+    }
+
+    private void UpdateShortlistBadge()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(UpdateShortlistBadge);
+            return;
+        }
+        if (_shortlistNav is null || Session is not { } s) return;
+        _shortlistNav.BadgeCount = s.Shortlist.Count;
     }
 
     private void UpdateWatchBadge()
@@ -752,16 +805,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             if (p is BrowserViewModel b) b.Detach();
             if (p is WatchListViewModel w) w.Detach();
+            if (p is ShortlistViewModel sl) sl.Detach();
         }
         if (Session is { } s)
         {
             s.Changes.Changed -= UpdatePending;
             s.Watcher.Changed -= UpdateWatchBadge;
             s.Transfers.Changed -= UpdateWatchBadge;
+            s.Shortlist.Changed -= UpdateShortlistBadge;
             s.Dispose();
         }
         Session = null;
         _watchNav = null;
+        _shortlistNav = null;
+        _similarNav = null;
         _relations = null;
         Settings.UseCurrencies([]);
         ClearHistory();

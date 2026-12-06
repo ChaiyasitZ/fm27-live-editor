@@ -1,0 +1,6 @@
+{
+  "name": "Terminate loan",
+  "description": "End the player's current loan and return them to their parent club.",
+  "target": "Player", "category": "Players", "order": 19,
+  "actions": [ { "custom": "TerminateLoan" } ]
+}

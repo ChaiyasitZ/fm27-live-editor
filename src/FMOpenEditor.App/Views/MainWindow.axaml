@@ -21,6 +21,7 @@
   <Window.DataTemplates>
     <DataTemplate DataType="vm:MainWindowViewModel"><views:HomeView /></DataTemplate>
     <DataTemplate DataType="vm:BrowserViewModel"><views:BrowserView /></DataTemplate>
+    <DataTemplate DataType="vm:ShortlistViewModel"><views:ShortlistView /></DataTemplate>
     <DataTemplate DataType="vm:WatchListViewModel"><views:WatchListView /></DataTemplate>
     <DataTemplate DataType="vm:ResearchViewModel"><views:ResearchView /></DataTemplate>
   </Window.DataTemplates>

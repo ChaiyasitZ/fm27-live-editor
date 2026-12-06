@@ -30,6 +30,7 @@ public sealed class EditorSession : IDisposable
     public ChangeSet Changes { get; } = new();
     public AttributeWatcher Watcher { get; }
     public TransferService Transfers { get; }
+    public ShortlistService Shortlist { get; } = new();
     private readonly AbilityBalancer _ability;
 
     /// <summary>The stats last copied with Copy stats, ready to paste onto any player; null until then.</summary>
@@ -324,6 +325,9 @@ public sealed class EditorSession : IDisposable
     /// <summary>Recommended current ability computed from attributes and positions, or null if unsupported.</summary>
     public int? RecommendedAbility(Entity entity) => _ability.RecommendedAbility(entity);
 
+    /// <summary>Effective ability ratings across each position for a player, best first.</summary>
+    public IReadOnlyList<PositionRating> PositionalRatings(Entity entity) => _ability.PositionalRatings(entity);
+
     private void InvalidateField(Entity entity, string key)
     {
         _sortValues.TryRemove((entity, key), out _);
@@ -416,8 +420,10 @@ public sealed class EditorSession : IDisposable
         var watchesRebound = Watcher.Rebind(Database);
         var changesRebound = Changes.Rebind(Database);
         var transfersRebound = Transfers.Rebind(Database);
+        var shortlistRebound = Shortlist.Rebind(Database);
         if (watchesRebound) Watcher.NotifyChanged();
         if (transfersRebound) Transfers.NotifyChanged();
+        if (shortlistRebound) Shortlist.NotifyChanged();
         if (changesRebound) ValuesChanged?.Invoke();
         ValuesChanged?.Invoke();
         if (Database.IsLive) _ = WarmUpAsync();

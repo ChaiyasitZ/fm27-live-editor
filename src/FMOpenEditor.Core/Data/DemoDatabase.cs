@@ -199,6 +199,28 @@ public sealed class DemoDatabase : IGameDatabase
         }
 
         for (var i = 0; i < 60; i++) AddPlayer(null, Between(35, 65), Between(1, NationSeeds.Length));
+
+        // Put a dozen deterministic mid-table/youth players out on loan (indices >= 100 so 0..99 stay untouched).
+        var clubs = _entities[EntityKind.Club];
+        var players = _entities[EntityKind.Player];
+        if (clubs.Count >= 2 && players.Count > 200)
+        {
+            var loanCount = 0;
+            for (var i = 100; i < players.Count && loanCount < 12; i += 8)
+            {
+                var p = players[i];
+                var dict = _values[(EntityKind.Player, p.Id)];
+                if (dict.GetValueOrDefault("Contract.Club") is not int parentId) continue;
+                var loanClub = clubs[(parentId + loanCount + 3) % clubs.Count];
+                if (loanClub.Id == parentId) continue;
+                dict["Loan.Club"] = loanClub.Id;
+                dict["Loan.Start"] = new DateOnly(GameDate.Year, 7, 1);
+                dict["Loan.Expiry"] = new DateOnly(GameDate.Year + 1, 5, 31);
+                dict["Loan.MonthlyFee"] = (long)((loanCount % 4 + 1) * 50_000);
+                dict["Loan.UnusedFee"] = (long)((loanCount % 3 + 1) * 75_000);
+                loanCount++;
+            }
+        }
     }
 
     private void GenerateSquad(Entity club, int strength, int nation)

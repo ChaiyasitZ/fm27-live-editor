@@ -79,7 +79,15 @@ public sealed class ChangeSet
         journal?.StartRecording();
         try
         {
-            foreach (var change in _pending.Values.ToList())
+            // Apply loan terminations before transfers, and transfers before other contract fields,
+            // so staging Terminate Loan + Transfer (or Sign Free Agent + Wage) in one Save always works in order.
+            static int CommitPriority(PendingChange c) => c.Key switch
+            {
+                "Loan.Club" => 0,
+                "Contract.Club" => 1,
+                _ => 2,
+            };
+            foreach (var change in _pending.Values.OrderBy(CommitPriority).ToList())
             {
                 try
                 {
@@ -114,7 +122,8 @@ public sealed class ChangeSet
         try
         {
             if (batch.Patches is not null && db is IPatchJournal journal) journal.Revert(batch.Patches);
-            else foreach (var change in batch.Changes) db.Write(change.Entity, change.Key, change.Original);
+            else for (var i = batch.Changes.Count - 1; i >= 0; i--)
+                db.Write(batch.Changes[i].Entity, batch.Changes[i].Key, batch.Changes[i].Original);
         }
         finally { Changed?.Invoke(); }
         return batch.Changes.Count;

@@ -238,7 +238,18 @@ public sealed partial class LiveDatabase
         if (IsReadOnly) return ReadOnlyReason ?? "This save is opened in read-only mode.";
         if (IsStale) return new StaleDataException().Message;
         if (!IsEntityIdentityValid(entity)) return new StaleEntityException(entity).Message;
-        if (Field(entity.Kind, key) is not { StoreAt: { } storeAt } || value is null) return null;
+        var field = Field(entity.Kind, key);
+        if (field is { LoanTermination: { } loanTerm })
+        {
+            if (value is not null) return "Loans can only be terminated (cleared), not created or reassigned.";
+            try
+            {
+                _ = PlanLoanTermination(entity, field, loanTerm, PropertyCatalog.Get(entity.Kind, key));
+                return null;
+            }
+            catch (Exception ex) when (ex is NotSupportedException or MemoryAccessException) { return ex.Message; }
+        }
+        if (field is not { StoreAt: { } storeAt } || value is null) return null;
         try
         {
             return Locate(entity.Address, storeAt) is null ? SigningProblem() : null;

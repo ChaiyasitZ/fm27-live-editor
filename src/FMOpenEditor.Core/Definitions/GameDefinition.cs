@@ -392,6 +392,10 @@ public sealed class FieldDef
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RelationEntryDef? Relation { get; set; }
 
+    /// <summary>When set on an <see cref="FieldType.EntityPtr"/> (e.g. <c>Loan.Club</c>), writing null terminates the loan and moves the player back to their parent club; non-null writes are refused.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LoanTerminationDef? LoanTermination { get; set; }
+
     /// <summary>Marks a newly reverse-engineered field as experimental in metadata/diagnostics.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Experimental { get; set; }
@@ -502,6 +506,27 @@ public sealed class RelationEntryDef
     [JsonIgnore] public nint ParsedParam1Offset => (nint)GameDefinition.ParseOffset(Param1Offset);
     [JsonIgnore] public nint ParsedParam2Offset => (nint)GameDefinition.ParseOffset(Param2Offset);
     [JsonIgnore] public nint ParsedTailOffset => (nint)GameDefinition.ParseOffset(TailOffset);
+}
+
+/// <summary>
+/// Data-driven layout for terminating an active loan (<c>Loan.Club = null</c>): detaches the loan
+/// contract slot, removes the player from the loan club's squad lists and tactics selections, adds
+/// them back to the parent club's squad list, and updates secondary squad-team pointers (<c>alsoStoreAt</c>).
+/// </summary>
+public sealed class LoanTerminationDef
+{
+    /// <summary>Pointer location holding the loan contract pointer to clear to 0 (FM27: path ["0xB0"], offset "0x0").</summary>
+    public FieldLocation Slot { get; set; } = new() { Path = ["0xB0"], Offset = "0x0" };
+
+    /// <summary>Pointer location holding the loan team pointer inside the loan contract (FM27: path ["0xB0", "0x0"], offset "0x10").</summary>
+    public FieldLocation LoanTeam { get; set; } = new() { Path = ["0xB0", "0x0"], Offset = "0x10" };
+
+    /// <summary>Pointer location holding the parent team pointer to return the player to (FM27: path ["0xA8"], offset "0x10").</summary>
+    public FieldLocation ParentTeam { get; set; } = new() { Path = ["0xA8"], Offset = "0x10" };
+
+    /// <summary>Optional path from a team pointer to its owning club to verify the parent team is valid (FM27: ["0x30"]).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? TeamClubPath { get; set; } = ["0x30"];
 }
 
 /// <summary>A place in a record: pointer hops, then an offset.</summary>

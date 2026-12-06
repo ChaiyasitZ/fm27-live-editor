@@ -95,15 +95,53 @@
     </DataTemplate>
 
     <DataTemplate DataType="vm:ReferenceEditorViewModel">
-      <Grid ColumnDefinitions="Auto,*,Auto" ToolTip.Tip="{Binding Tooltip}">
+      <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" ToolTip.Tip="{Binding Tooltip}">
         <TextBlock Classes="label" Classes.pending="{Binding IsPending}" Text="{Binding Label}" Width="{Binding LabelWidth}" />
-        <ComboBox Grid.Column="1" ItemsSource="{Binding Options}" SelectedItem="{Binding Selected}"
-                  IsEnabled="{Binding IsEditable}" HorizontalAlignment="Stretch" IsTextSearchEnabled="True" />
+        <Button Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                IsEnabled="{Binding IsEditable}" Padding="10,6">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <c:Icon Grid.Column="1" Kind="chevron" Size="13" Margin="8,0,0,0" VerticalAlignment="Center"
+                    TextElement.Foreground="{DynamicResource MutedBrush}" />
+          </Grid>
+          <Button.Flyout>
+            <Flyout Placement="BottomEdgeAlignedLeft" Opening="OnRefPickerOpening" Closed="OnRefPickerClosed">
+              <StackPanel x:Name="RefFlyoutRoot" Width="300" Spacing="8" Margin="4">
+                <TextBox x:Name="RefSearchBox" Classes="search" Watermark="Search…" Text="{Binding SearchText, Delay=60}">
+                  <TextBox.InnerLeftContent>
+                    <c:Icon Kind="search" Size="14" Margin="12,0,-4,0" VerticalAlignment="Center" TextElement.Foreground="{DynamicResource MutedBrush}" />
+                  </TextBox.InnerLeftContent>
+                </TextBox>
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="muted" FontSize="11.5" Text="{Binding SearchSummary}" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" Classes="ghost" Content="Clear" Padding="6,2" FontSize="11.5"
+                          IsVisible="{Binding HasSelection}" Click="OnRefItemPicked" Command="{Binding ClearSelectionCommand}" />
+                </Grid>
+                <ScrollViewer MaxHeight="260" HorizontalScrollBarVisibility="Disabled">
+                  <ItemsControl ItemsSource="{Binding SearchResults}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:RefOption">
+                        <Button Classes="ghost" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,1"
+                                Click="OnRefItemPicked"
+                                Command="{Binding #RefFlyoutRoot.((vm:ReferenceEditorViewModel)DataContext).ChooseCommand}"
+                                CommandParameter="{Binding}">
+                          <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </StackPanel>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
         <!-- Jump to the club / nation / league this points at. -->
         <Button Grid.Column="2" Classes="icon ghost" Margin="4,0,0,0" Command="{Binding OpenCommand}"
                 IsVisible="{Binding ShowOpen}" ToolTip.Tip="{Binding OpenTip}">
           <c:Icon Kind="open" Size="15" />
         </Button>
+        <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Classes="error" Text="{Binding Error}"
+                   IsVisible="{Binding Error, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
       </Grid>
     </DataTemplate>
 
@@ -170,9 +208,9 @@
     </DataTemplate>
   </UserControl.DataTemplates>
 
-  <DockPanel>
+  <Grid RowDefinitions="Auto,Auto,*">
     <!-- Header: who this is, with their face or badge when the user's packs have one -->
-    <Panel DockPanel.Dock="Top">
+    <Panel Grid.Row="0">
       <!-- The tint fills the whole header, however tall its text gets, and fades out at the bottom. -->
       <Border Background="{DynamicResource ChromaBrush}" Opacity="0.16">
         <Border.OpacityMask>
@@ -238,11 +276,44 @@
                 IsVisible="{Binding AbilityBadge, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
           <TextBlock Text="{Binding AbilityBadge}" Classes="num" FontSize="12" FontWeight="SemiBold" />
         </Border>
+        <Border Classes="pill" Padding="10,3" VerticalAlignment="Center"
+                IsVisible="{Binding PositionRatingsText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                ToolTip.Tip="{Binding PositionRatingsTooltip}">
+          <TextBlock Text="{Binding PositionRatingsText}" Classes="num" FontSize="12" />
+        </Border>
+        <Border Classes="pill" Padding="10,3" VerticalAlignment="Center"
+                IsVisible="{Binding LoanBadge, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+          <TextBlock Text="{Binding LoanBadge}" FontSize="12" FontWeight="Medium" Foreground="{DynamicResource PendingBrush}" />
+        </Border>
+        <Button x:Name="TerminateLoanButton" Padding="9,3" IsVisible="{Binding CanTerminateLoan}"
+                Command="{Binding TerminateLoanCommand}"
+                ToolTip.Tip="End this player's loan and return them to their parent club">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="discard" Size="12" />
+            <TextBlock Text="Terminate loan" FontSize="12" />
+          </StackPanel>
+        </Button>
         <Button x:Name="CopyIdButton" Classes="ghost" Padding="8,3" Click="OnCopyId"
                 ToolTip.Tip="Copy Unique ID to clipboard">
           <StackPanel Orientation="Horizontal" Spacing="5">
             <c:Icon Kind="copy" Size="12" />
             <TextBlock Text="{Binding IdBadge}" Classes="num" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Button x:Name="ToggleShortlistButton" Padding="9,3"
+                Classes.accent="{Binding IsShortlisted}" Command="{Binding ToggleShortlistCommand}"
+                ToolTip.Tip="Bookmark this record in your Shortlist for this save">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="star" Size="12" />
+            <TextBlock Text="{Binding ShortlistLabel}" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Button x:Name="FindSimilarButton" Padding="9,3" IsVisible="{Binding CanFindSimilar}"
+                Command="{Binding FindSimilarCommand}"
+                ToolTip.Tip="Find players with the closest attribute profile and position">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="search" Size="12" />
+            <TextBlock Text="Similar" FontSize="12" />
           </StackPanel>
         </Button>
         <Button x:Name="ToggleFreezeButton" Padding="9,3" IsVisible="{Binding CanWatch}"
@@ -264,13 +335,38 @@
       </WrapPanel>
       </StackPanel>
     </Panel>
-    <!-- Content comes from the tab DataTemplates above (field group or related list). -->
-    <TabControl x:Name="Tabs" ItemsSource="{Binding Tabs}" SelectedItem="{Binding SelectedGroup}" Padding="10,0">
-      <TabControl.ItemTemplate>
-        <DataTemplate x:DataType="vm:EditorTabViewModel">
-          <TextBlock Text="{Binding Name}" />
-        </DataTemplate>
-      </TabControl.ItemTemplate>
-    </TabControl>
-  </DockPanel>
+    <Panel Grid.Row="2">
+      <!-- Content comes from the tab DataTemplates above (field group or related list). -->
+      <TabControl x:Name="Tabs" ItemsSource="{Binding Tabs}" SelectedItem="{Binding SelectedGroup}" Padding="10,0"
+                  IsVisible="{Binding !IsFieldSearchActive}">
+        <TabControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:EditorTabViewModel">
+            <TextBlock Text="{Binding Name}" />
+          </DataTemplate>
+        </TabControl.ItemTemplate>
+      </TabControl>
+
+      <DockPanel IsVisible="{Binding IsFieldSearchActive}" Margin="16,0,16,10">
+        <TextBlock DockPanel.Dock="Top" Classes="muted" FontSize="12" Margin="4,0,0,8" Text="{Binding FieldSearchSummary}" />
+        <TextBlock DockPanel.Dock="Top" Classes="muted" Margin="4,8" IsVisible="{Binding HasNoFieldMatches}" Text="No fields match that filter." />
+        <ScrollViewer>
+          <ItemsControl ItemsSource="{Binding FilteredEditors}" Margin="0,0,8,0" />
+        </ScrollViewer>
+      </DockPanel>
+    </Panel>
+
+    <!-- Quick field filter across all tabs (sits visually above Tabs in Row 1) -->
+    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="16,0,16,8">
+      <TextBox x:Name="FieldSearchBox" Classes="search" Watermark="Filter fields across all tabs…"
+               Text="{Binding FieldSearchText, Delay=80}">
+        <TextBox.InnerLeftContent>
+          <c:Icon Kind="search" Size="14" Margin="12,0,-4,0" VerticalAlignment="Center" TextElement.Foreground="{DynamicResource MutedBrush}" />
+        </TextBox.InnerLeftContent>
+      </TextBox>
+      <Button Grid.Column="1" Classes="icon ghost" Margin="4,0,0,0" ToolTip.Tip="Clear field filter"
+              IsVisible="{Binding IsFieldSearchActive}" Command="{Binding ClearFieldSearchCommand}">
+        <c:Icon Kind="close" Size="14" />
+      </Button>
+    </Grid>
+  </Grid>
 </UserControl>

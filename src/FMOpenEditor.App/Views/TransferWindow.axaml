@@ -92,6 +92,13 @@
 
         <ScrollViewer>
           <StackPanel Spacing="16" Margin="0,0,6,0">
+            <Border Classes="pill" IsVisible="{Binding HasActiveLoan}" HorizontalAlignment="Stretch">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding LoanBannerText}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <Button x:Name="TerminateLoanInTransferButton" Grid.Column="1" Classes="accent" Content="Terminate loan"
+                        Command="{Binding TerminateLoanCommand}" IsVisible="{Binding CanTerminateLoan}" Margin="10,0,0,0" />
+              </Grid>
+            </Border>
             <Border Classes="pill" IsVisible="{Binding HasScheduled}" HorizontalAlignment="Stretch">
               <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Text="{Binding ScheduledText}" TextWrapping="Wrap" VerticalAlignment="Center" />

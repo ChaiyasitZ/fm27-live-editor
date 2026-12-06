@@ -25,12 +25,14 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly Func<Task>? _copyDiagnostics;
     private readonly Action<string>? _exportRecipe;
     private readonly Action<string>? _importRecipe;
+    private readonly Action<bool>? _autoAbilityChanged;
     private IReadOnlyList<CurrencyOption> _allCurrencies = [];
     private bool _syncingCurrency;
 
     [ObservableProperty] private int _themeIndex;
     [ObservableProperty] private bool _showPictures;
     [ObservableProperty] private bool _reduceMotion;
+    [ObservableProperty] private bool _autoAbility;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasCustomFolder))] private string? _graphicsFolder;
     [ObservableProperty] private string _folderSummary = "";
     [ObservableProperty] private string _librarySummary = "";
@@ -59,17 +61,19 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <param name="exportRecipe">Called with a destination file path to export an edit recipe.</param>
     /// <param name="importRecipe">Called with a source file path to import an edit recipe.</param>
     public SettingsViewModel(Action picturesChanged, Action? currencyChanged = null, Func<Task>? copyDiagnostics = null,
-        Action<string>? exportRecipe = null, Action<string>? importRecipe = null)
+        Action<string>? exportRecipe = null, Action<string>? importRecipe = null, Action<bool>? autoAbilityChanged = null)
     {
         _picturesChanged = picturesChanged;
         _currencyChanged = currencyChanged;
         _copyDiagnostics = copyDiagnostics;
         _exportRecipe = exportRecipe;
         _importRecipe = importRecipe;
+        _autoAbilityChanged = autoAbilityChanged;
         UseCurrencies([]);
         _themeIndex = (int)_settings.Theme;
         _showPictures = _settings.ShowPictures;
         _reduceMotion = _settings.ReduceMotion;
+        _autoAbility = _settings.AutoAbility;
         _graphicsFolder = _settings.GraphicsFolder;
         ImageService.Instance.Changed += Describe;
         Describe();
@@ -99,6 +103,13 @@ public sealed partial class SettingsViewModel : ObservableObject
         _settings.ReduceMotion = value;
         _settings.Save();
         Motion.Set(!value);
+    }
+
+    partial void OnAutoAbilityChanged(bool value)
+    {
+        _settings.AutoAbility = value;
+        _settings.Save();
+        _autoAbilityChanged?.Invoke(value);
     }
 
     partial void OnGraphicsFolderChanged(string? value)

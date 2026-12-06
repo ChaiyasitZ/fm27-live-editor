@@ -4,6 +4,7 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using FMOpenEditor.App.Services;
 using FMOpenEditor.App.ViewModels;
 using FMOpenEditor.App.Views;
 using FMOpenEditor.Core.Editing;
@@ -475,5 +476,315 @@ public class MainWindowTests
         {
             if (File.Exists(tempCsv)) File.Delete(tempCsv);
         }
+    }
+
+    [AvaloniaFact]
+    public void GroupA_searchable_reference_picker_settings_persistence_and_field_filter_work()
+    {
+        var tempSettings = Path.Combine(Path.GetTempPath(), "fmoe-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            using var vm = new MainWindowViewModel();
+            var w = new MainWindow { DataContext = vm, Width = 1440, Height = 880 };
+            w.Show();
+            vm.OpenDemoCommand.Execute(null);
+            Pump();
+
+            var players = Assert.IsType<BrowserViewModel>(vm.CurrentPage);
+            players.Open(players.Rows[0].Entity);
+            Pump();
+            var editor = players.Editor!;
+
+            // 1. Searchable Reference Picker searches without eagerly loading and commits chosen/cleared values.
+            var nationField = editor.Groups.SelectMany(g => g.Editors).OfType<ReferenceEditorViewModel>()
+                .Single(e => e.Def.Key == "Nation");
+            Assert.False(string.IsNullOrWhiteSpace(nationField.DisplayName));
+            nationField.PrepareSearch();
+            Assert.NotEmpty(nationField.SearchResults);
+            nationField.SearchText = "Eng";
+            var england = Assert.Single(nationField.SearchResults, o => o.Name == "England");
+            nationField.ChooseCommand.Execute(england);
+            Assert.Equal("England", nationField.DisplayName);
+            Assert.Equal(england.Id, vm.Session!.Read(editor.Entity, "Nation"));
+            nationField.ClearSelectionCommand.Execute(null);
+            Assert.Null(vm.Session.Read(editor.Entity, "Nation"));
+            Assert.False(nationField.HasSelection);
+            vm.DiscardCommand.Execute(null);
+
+            // 2. AutoAbility toggle disables automatic CA adjustment when editing attributes, and AutoSave persists.
+            Assert.True(vm.Settings.AutoAbility);
+            Assert.True(vm.Session.AutoAbility);
+            vm.Settings.AutoAbility = false;
+            Assert.False(AppServices.Settings.AutoAbility);
+            Assert.False(vm.Session.AutoAbility);
+            var caBefore = vm.Session.Read(editor.Entity, "CurrentAbility");
+            vm.Session.Set(editor.Entity, "Attr.Finishing", 20);
+            vm.Session.Set(editor.Entity, "Attr.Pace", 20);
+            Assert.Equal(caBefore, vm.Session.Read(editor.Entity, "CurrentAbility"));
+            vm.DiscardCommand.Execute(null);
+
+            vm.AutoSave = true;
+            Assert.True(AppServices.Settings.AutoSave);
+            vm.AutoSave = false;
+            Assert.False(AppServices.Settings.AutoSave);
+
+            // 3. VisibleColumns persists across new sessions and ResetColumns clears it.
+            var moraleCol = players.AvailableColumns.Single(c => c.Def.Key == "Morale");
+            moraleCol.IsVisible = true;
+            Pump();
+            Assert.Contains("Morale", AppServices.Settings.VisibleColumns["Player"]);
+
+            using (var vm2 = new MainWindowViewModel())
+            {
+                vm2.OpenDemoCommand.Execute(null);
+                Pump();
+                var players2 = Assert.IsType<BrowserViewModel>(vm2.CurrentPage);
+                Assert.Contains(players2.Columns, c => c.Key == "Morale");
+                players2.ResetColumnsCommand.Execute(null);
+                Assert.False(AppServices.Settings.VisibleColumns.ContainsKey("Player"));
+            }
+
+            // 4. Cross-tab field filter finds matching fields across categories and shares live editor instances.
+            editor.FieldSearchText = "finishing";
+            Pump();
+            Assert.True(editor.IsFieldSearchActive);
+            var match = Assert.Single(editor.FilteredEditors, e => e.Def.Key == "Attr.Finishing");
+            var tabInstance = editor.Groups.Single(g => g.Name == "Technical").Editors.Single(e => e.Def.Key == "Attr.Finishing");
+            Assert.Same(tabInstance, match);
+            editor.ClearFieldSearchCommand.Execute(null);
+            Pump();
+            Assert.False(editor.IsFieldSearchActive);
+            Assert.Empty(editor.FilteredEditors);
+
+            // 5. AppSettings JSON round-trip preserves AutoAbility, AutoSave, and VisibleColumns.
+            var saved = AppSettings.Load(tempSettings);
+            saved.AutoAbility = false;
+            saved.AutoSave = true;
+            saved.VisibleColumns["Player"] = ["FullName", "Morale"];
+            saved.Save();
+            var reloaded = AppSettings.Load(tempSettings);
+            Assert.False(reloaded.AutoAbility);
+            Assert.True(reloaded.AutoSave);
+            Assert.Equal(["FullName", "Morale"], reloaded.VisibleColumns["Player"]);
+
+            w.Close();
+        }
+        finally
+        {
+            AppServices.Settings.AutoAbility = true;
+            AppServices.Settings.AutoSave = false;
+            AppServices.Settings.VisibleColumns.Clear();
+            if (File.Exists(tempSettings)) File.Delete(tempSettings);
+        }
+    }
+
+    [AvaloniaFact]
+    public void GroupB_shortlist_custom_presets_saved_searches_and_similar_players_work()
+    {
+        FMOpenEditor.Core.Presets.Preset? createdPreset = null;
+        BrowserViewModel? playersForCleanup = null;
+        try
+        {
+            using var vm = new MainWindowViewModel();
+            var w = new MainWindow { DataContext = vm, Width = 1440, Height = 880 };
+            w.Show();
+            vm.OpenDemoCommand.Execute(null);
+            Pump();
+
+            var players = Assert.IsType<BrowserViewModel>(vm.CurrentPage);
+            playersForCleanup = players;
+            var shortlistNav = vm.Nav.Single(n => n.Title == "Shortlist");
+            Assert.Equal(0, shortlistNav.BadgeCount);
+
+            // 1. Shortlist toggle on EntityEditor, badge update, Shortlist page open & context menu add/remove.
+            var firstPlayer = players.Rows[0].Entity;
+            players.Open(firstPlayer);
+            Pump();
+            var editor = players.Editor!;
+            Assert.False(editor.IsShortlisted);
+
+            editor.ToggleShortlistCommand.Execute(null);
+            Pump();
+            Assert.True(editor.IsShortlisted);
+            Assert.Equal("Shortlisted", editor.ShortlistLabel);
+            Assert.Equal(1, shortlistNav.BadgeCount);
+
+            vm.SelectedNav = shortlistNav;
+            Pump();
+            var shortlistVm = Assert.IsType<ShortlistViewModel>(vm.CurrentPage);
+            Assert.Single(shortlistVm.Items);
+            Assert.True(shortlistVm.HasItems);
+            Assert.False(shortlistVm.IsEmpty);
+            Assert.False(shortlistVm.CanCompareTopTwo);
+
+            shortlistVm.OpenCommand.Execute(shortlistVm.Items[0]);
+            Pump();
+            Assert.Same(players, vm.CurrentPage);
+            Assert.Equal(firstPlayer, players.Editor?.Entity);
+
+            players.SetSelection([players.Rows[1]]);
+            players.AddToShortlistCommand.Execute(null);
+            Pump();
+            Assert.Equal(2, shortlistNav.BadgeCount);
+            Assert.True(shortlistVm.CanCompareTopTwo);
+
+            players.RemoveFromShortlistCommand.Execute(null);
+            Pump();
+            Assert.Equal(1, shortlistNav.BadgeCount);
+
+            shortlistVm.ClearCommand.Execute(null);
+            Pump();
+            Assert.Equal(0, shortlistNav.BadgeCount);
+            Assert.True(shortlistVm.IsEmpty);
+
+            // 2. Positional suitability badge & Find Similar Players.
+            players.Open(firstPlayer);
+            Pump();
+            editor = players.Editor!;
+            Assert.NotNull(editor.PositionRatingsText);
+            Assert.StartsWith("Roles: ", editor.PositionRatingsText);
+            Assert.False(string.IsNullOrWhiteSpace(editor.PositionRatingsTooltip));
+            Assert.True(editor.CanFindSimilar);
+
+            editor.FindSimilarCommand.Execute(null);
+            Pump();
+            var similarPage = Assert.IsType<BrowserViewModel>(vm.CurrentPage);
+            Assert.StartsWith("Similar · ", similarPage.Title);
+            Assert.Null(similarPage.SortKey);
+            Assert.NotEmpty(similarPage.Rows);
+            Assert.DoesNotContain(similarPage.Rows, r => r.Entity.Id == firstPlayer.Id);
+
+            // 3. Saved custom searches in the Scout bar.
+            vm.SelectedNav = vm.Nav.Single(n => n.Title == "Players");
+            Pump();
+            players.ClearFiltersCommand.Execute(null);
+            players.AddFilterCommand.Execute(null);
+            var filter = Assert.Single(players.Filters);
+            filter.SelectedProperty = players.FilterProperties.Single(p => p.Key == "Age");
+            filter.Op = OpOption.All.Single(o => o.Op == FMOpenEditor.Core.Search.FilterOp.AtMost);
+            filter.Value = "22";
+            players.NewSavedSearchName = "U22 Prospects";
+            players.SaveCurrentSearchCommand.Execute(null);
+            Pump();
+
+            var savedSearch = Assert.Single(players.SavedSearches, s => s.Name == "U22 Prospects");
+            Assert.Contains(AppServices.Settings.SavedSearches, s => s.Name == "U22 Prospects");
+
+            players.ClearFiltersCommand.Execute(null);
+            var fullCount = players.Rows.Count;
+            players.ApplySavedSearchCommand.Execute(savedSearch);
+            Pump();
+            Assert.True(players.Rows.Count < fullCount);
+            Assert.All(players.Rows, r => Assert.True(FMOpenEditor.Core.Model.Values.ToDouble(vm.Session!.Read(r.Entity, "Age")!) <= 22));
+
+            players.DeleteSavedSearchCommand.Execute(savedSearch);
+            Pump();
+            Assert.DoesNotContain(players.SavedSearches, s => s.Name == "U22 Prospects");
+            Assert.DoesNotContain(AppServices.Settings.SavedSearches, s => s.Name == "U22 Prospects");
+
+            // 4. Custom presets saved from Mass Edit and deleted cleanly.
+            var presetName = "UI Test Morale " + Guid.NewGuid().ToString("N")[..6];
+            players.MassProperty = players.EditableProperties.Single(p => p.Key == "Morale");
+            players.MassOp = PresetOpOption.All[0];
+            players.MassValue = "20";
+            players.NewPresetName = presetName;
+            players.NewPresetQuick = false;
+            players.SaveMassEditAsPresetCommand.Execute(null);
+            Pump();
+
+            createdPreset = Assert.Single(players.OtherPresets, p => p.Name == presetName);
+            Assert.False(createdPreset.IsBuiltIn);
+            Assert.NotNull(createdPreset.SourcePath);
+            Assert.True(File.Exists(createdPreset.SourcePath));
+
+            vm.Session!.Set(players.Rows[0].Entity, "Morale", 5);
+            players.SetSelection([players.Rows[0]]);
+            players.ApplyPresetCommand.Execute(createdPreset);
+            Assert.Equal(20, vm.Session.Read(players.Rows[0].Entity, "Morale"));
+            vm.DiscardCommand.Execute(null);
+
+            players.DeleteUserPresetCommand.Execute(createdPreset);
+            Pump();
+            Assert.DoesNotContain(players.OtherPresets, p => p.Name == presetName);
+            Assert.False(File.Exists(createdPreset.SourcePath));
+            createdPreset = null;
+
+            w.Close();
+        }
+        finally
+        {
+            if (createdPreset is not null)
+            {
+                playersForCleanup?.DeleteUserPresetCommand.Execute(createdPreset);
+                if (!string.IsNullOrWhiteSpace(createdPreset.SourcePath) && File.Exists(createdPreset.SourcePath))
+                    File.Delete(createdPreset.SourcePath);
+            }
+            AppServices.Settings.SavedSearches.Clear();
+        }
+    }
+
+    [AvaloniaFact]
+    public void GroupC_terminate_loan_on_loan_scout_and_transfer_workflow_work()
+    {
+        using var vm = new MainWindowViewModel();
+        var w = new MainWindow { DataContext = vm, Width = 1440, Height = 880 };
+        w.Show();
+        vm.OpenDemoCommand.Execute(null);
+        Pump();
+
+        var players = Assert.IsType<BrowserViewModel>(vm.CurrentPage);
+
+        // 1. "On loan" scout quick filter returns all 12 demo loaned players.
+        var onLoanFilter = players.QuickFilters.Single(f => f.Id == "on-loan");
+        players.ApplyQuickFilterCommand.Execute(onLoanFilter);
+        Pump();
+        Assert.Equal(12, players.Rows.Count);
+        Assert.All(players.Rows, r => Assert.NotNull(vm.Session!.TryRead(r.Entity, "Loan.Club")));
+
+        // 2. EntityEditor shows LoanBadge, TerminateLoan button, and loan contract fields.
+        var firstLoaned = players.Rows[0].Entity;
+        var secondLoaned = players.Rows[1].Entity;
+        players.Open(firstLoaned);
+        Pump();
+        var editor = players.Editor!;
+        Assert.True(editor.IsOnLoan);
+        Assert.True(editor.CanTerminateLoan);
+        Assert.NotNull(editor.LoanBadge);
+        Assert.StartsWith("On loan at ", editor.LoanBadge);
+        var contractGroup = editor.Groups.Single(g => g.Name == "Contract");
+        Assert.Contains(contractGroup.Definitions, d => d.Key == "Loan.Club");
+        Assert.Contains(contractGroup.Definitions, d => d.Key == "Loan.Expiry");
+
+        // 3. TransferWindow shows loan banner, blocks transfer while loaned, and TerminateLoan unblocks immediately.
+        var transferVm = new TransferViewModel(vm.Session!, firstLoaned, _ => { });
+        Assert.True(transferVm.HasActiveLoan);
+        Assert.True(transferVm.CanTerminateLoan);
+        var parentClubId = (int)vm.Session!.Read(firstLoaned, "Contract.Club")!;
+        var destClub = vm.Session.GetAll(EntityKind.Club).First(c => c.Id != parentClubId);
+        transferVm.ChooseCommand.Execute(new ClubOption(destClub, vm.Session.NameOf(EntityKind.Club, destClub.Id), "", false));
+        Assert.True(transferVm.HasProblem);
+        Assert.False(transferVm.ConfirmCommand.CanExecute(null));
+
+        transferVm.TerminateLoanCommand.Execute(null);
+        Assert.False(transferVm.HasActiveLoan);
+        Assert.False(transferVm.HasProblem);
+        Assert.True(transferVm.ConfirmCommand.CanExecute(null));
+        transferVm.ConfirmCommand.Execute(null);
+        Assert.Null(vm.Session.TryRead(firstLoaned, "Loan.Club"));
+        Assert.Equal(destClub.Id, vm.Session.Read(firstLoaned, "Contract.Club"));
+
+        // 4. Context menu TerminateLoan in BrowserViewModel terminates loan on second player, saves, and undoes.
+        players.SetSelection([players.Rows.Single(r => r.Entity == secondLoaned)]);
+        players.TerminateLoanCommand.Execute(null);
+        Pump();
+        Assert.Null(vm.Session.TryRead(secondLoaned, "Loan.Club"));
+        Assert.False(players.Editor!.IsOnLoan);
+
+        vm.SaveCommand.Execute(null);
+        Assert.Null(vm.Session.Database.Read(secondLoaned, "Loan.Club"));
+        vm.UndoCommand.Execute(null);
+        Assert.NotNull(vm.Session.Database.Read(secondLoaned, "Loan.Club"));
+
+        w.Close();
     }
 }

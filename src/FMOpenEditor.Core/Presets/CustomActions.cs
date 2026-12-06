@@ -21,6 +21,7 @@ public static class CustomActions
             new ImproveTeamCohesion(),
             new MaximiseTacticalFamiliarity(),
             new ReleaseOnFree(),
+            new TerminateLoan(),
             new HealSquad(),
             new InspireSquad(),
             new RemoveSquadBans(),
@@ -85,6 +86,20 @@ public static class CustomActions
             if (TrySet(s, e, "Contract.SquadStatus", 0)) n++;
             if (TrySet(s, e, "Contract.ReleaseClause", 0)) n++;
             return n;
+        }
+    }
+
+    /// <summary>Terminates an active loan and returns the player to their parent club.</summary>
+    private sealed class TerminateLoan : ICustomAction
+    {
+        public string Name => "TerminateLoan";
+        public string Description => "End the player's current loan and return them to their parent club.";
+
+        public int Apply(EditorSession s, Entity e, string? parameter)
+        {
+            if (e.Kind != EntityKind.Player || !s.Transfers.IsOnLoan(e) || s.Transfers.TerminateLoanProblem(e) is not null)
+                return 0;
+            return s.Transfers.TerminateLoan(e);
         }
     }
 

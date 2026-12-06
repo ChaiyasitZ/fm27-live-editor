@@ -68,6 +68,66 @@ public sealed class TransferService(EditorSession session)
     /// <summary>Whether players can be moved at all in this game version.</summary>
     public bool CanTransfer => session.CanEdit(EntityKind.Player, Club);
 
+    /// <summary>Whether active loans can be terminated in this game version.</summary>
+    public bool CanTerminateLoan => session.CanEdit(EntityKind.Player, "Loan.Club");
+
+    /// <summary>Whether <paramref name="player"/> currently has an active loan contract.</summary>
+    public bool IsOnLoan(Entity player) =>
+        player.Kind == EntityKind.Player
+        && session.IsSupported(EntityKind.Player, "Loan.Club")
+        && session.TryRead(player, "Loan.Club") is int;
+
+    /// <summary>Why <paramref name="player"/>'s loan cannot be terminated, or null when it can.</summary>
+    public string? TerminateLoanProblem(Entity player)
+    {
+        if (!CanTerminateLoan) return "Terminating loans isn't supported for this game version yet.";
+        if (player.Kind != EntityKind.Player) return "Only players can have a loan terminated.";
+        if (session.TryRead(player, "Loan.Club") is not int) return "This player is not currently out on loan.";
+        if (session.Database.WriteProblem(player, "Loan.Club", null) is { } why) return why;
+        return null;
+    }
+
+    /// <summary>
+    /// Terminates <paramref name="player"/>'s active loan, returning them to their parent club.
+    /// Staged like any other edit (or written straight away with auto-save).
+    /// </summary>
+    public int TerminateLoan(Entity player)
+    {
+        if (TerminateLoanProblem(player) is { } problem) throw new InvalidOperationException(problem);
+        var changes = 0;
+        session.Set(player, "Loan.Club", null);
+        changes++;
+        if (!session.Database.IsLive)
+        {
+            if (Can(player, "Loan.Start") && session.TryRead(player, "Loan.Start") is not null)
+            {
+                session.Set(player, "Loan.Start", null);
+                changes++;
+            }
+            if (Can(player, "Loan.Expiry") && session.TryRead(player, "Loan.Expiry") is not null)
+            {
+                session.Set(player, "Loan.Expiry", null);
+                changes++;
+            }
+            if (Can(player, "Loan.MonthlyFee") && session.TryRead(player, "Loan.MonthlyFee") is { } mf && Values.ToDouble(mf) != 0)
+            {
+                session.Set(player, "Loan.MonthlyFee", 0L);
+                changes++;
+            }
+            if (Can(player, "Loan.UnusedFee") && session.TryRead(player, "Loan.UnusedFee") is { } uf && Values.ToDouble(uf) != 0)
+            {
+                session.Set(player, "Loan.UnusedFee", 0L);
+                changes++;
+            }
+        }
+        if (Can(player, "Contract.LoanListed") && session.TryRead(player, "Contract.LoanListed") is true)
+        {
+            session.Set(player, "Contract.LoanListed", false);
+            changes++;
+        }
+        return changes;
+    }
+
     /// <summary>Whether the game's own future-transfer fields are available.</summary>
     public bool CanBookInGame =>
         session.CanEdit(EntityKind.Player, "Transfer.FutureClub") && session.CanEdit(EntityKind.Player, "Transfer.FutureDate");
@@ -81,7 +141,9 @@ public sealed class TransferService(EditorSession session)
         if (session.TryRead(request.Player, Club) is int current && current == request.ToClub.Id)
             return "They already play for that club.";
         if (session.TryRead(request.Player, "Loan.Club") is int)
-            return "Players out on loan can't be transferred yet. Wait until the loan ends.";
+            return CanTerminateLoan
+                ? "Players out on loan must have their loan terminated before transferring."
+                : "Players out on loan can't be transferred yet. Wait until the loan ends.";
         if (session.Database.WriteProblem(request.Player, Club, request.ToClub.Id) is { } why) return why;
         if (request.Fee < 0) return "The fee can't be negative.";
         if (request.Wage < 0) return "The wage can't be negative.";

@@ -676,6 +676,11 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
             WriteStoredLink(entity, field, prop, value);
             return;
         }
+        if (field is { Type: FieldType.EntityPtr, LoanTermination: { } loanTerm })
+        {
+            WriteLoanTermination(entity, field, loanTerm, prop, value);
+            return;
+        }
         if (field.Type == FieldType.ListFlag)
         {
             if (value is not null && Values.ToDouble(value) != 0)
@@ -866,6 +871,79 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
         if (members is null) return;
         foreach (var owner in oldGroup) RemoveFromList(owner + list, member);
         add?.Invoke();
+    }
+
+    private readonly record struct LoanTerminationPlan(
+        nint SlotAddress,
+        nint LoanTeam,
+        nint ParentTeam,
+        HashSet<nint> LoanGroup,
+        nint Member,
+        nint ListOffset,
+        Action? AddToParent,
+        List<nint> SelectionSlots);
+
+    /// <summary>
+    /// Validates and plans a loan termination without writing any bytes. Returns null when the player
+    /// is not currently out on loan. Throws <see cref="NotSupportedException"/> if any invariant fails.
+    /// </summary>
+    private LoanTerminationPlan? PlanLoanTermination(Entity entity, FieldDef field, LoanTerminationDef term, PropertyDef prop)
+    {
+        var slotAddr = Locate(entity.Address, term.Slot);
+        if (slotAddr is null || _memory.ReadPointer(slotAddr.Value) == 0) return null;
+
+        var loanTeamAddr = Locate(entity.Address, term.LoanTeam);
+        var loanTeam = loanTeamAddr is { } lta ? _memory.ReadPointer(lta) : 0;
+        if (loanTeam == 0)
+            throw new NotSupportedException($"{prop.Label}: the loan contract's team cannot be read safely.");
+
+        var parentTeamAddr = Locate(entity.Address, term.ParentTeam);
+        var parentTeam = parentTeamAddr is { } pta ? _memory.ReadPointer(pta) : 0;
+        if (parentTeam == 0)
+            throw new NotSupportedException($"{prop.Label}: this player has no parent club contract to return to.");
+        if (term.TeamClubPath is { Count: > 0 } clubPath && Follow(parentTeam, clubPath) is null)
+            throw new NotSupportedException($"{prop.Label}: this player's parent club could not be resolved safely.");
+
+        var members = field.Members;
+        var loanGroup = new HashSet<nint> { loanTeam };
+        if (members?.Siblings is { } siblings && Follow(loanTeam, members.SiblingsPath) is { } loanClub)
+            loanGroup.UnionWith(ReadPointerList(loanClub + (nint)GameDefinition.ParseOffset(siblings)).Where(x => x != 0));
+        loanGroup.Remove(parentTeam);
+
+        var member = entity.Address - _snapshot.ObjectOffset.GetValueOrDefault(entity.Address);
+        var listOffset = members is null ? 0 : (nint)GameDefinition.ParseOffset(members.List);
+        var addToParent = members is null
+            ? null
+            : PlanAdd(parentTeam + listOffset, member, members, loanGroup.Select(o => o + listOffset).ToHashSet(), prop.Label);
+        var selections = members is null || loanGroup.Count == 0
+            ? []
+            : PlanSelectionClears(entity.Address, loanGroup, members.List);
+
+        return new LoanTerminationPlan(slotAddr.Value, loanTeam, parentTeam, loanGroup, member, listOffset, addToParent, selections);
+    }
+
+    private void WriteLoanTermination(Entity entity, FieldDef field, LoanTerminationDef term, PropertyDef prop, object? value)
+    {
+        if (value is not null)
+            throw new NotSupportedException("Loans can only be terminated (cleared), not created or reassigned.");
+        if (PlanLoanTermination(entity, field, term, prop) is not { } plan) return;
+
+        // 1. Detach the loan contract from person's secondary-contracts slot 0.
+        Put(plan.SlotAddress, new byte[8]);
+        // 2. Clear the player from any human tactics selections at the loan club.
+        foreach (var slot in plan.SelectionSlots) Put(slot, [0xFF, 0xFF, 0xFF, 0xFF]);
+        // 3. Repoint secondary squad-team links (person - 0x158 / - 0x150) back to the parent team.
+        foreach (var also in field.AlsoStoreAt ?? [])
+        {
+            if (Locate(entity.Address, also) is not { } at) continue;
+            var current = _memory.ReadPointer(at);
+            if (current == plan.LoanTeam || plan.LoanGroup.Contains(current))
+                Put(at, BitConverter.GetBytes((long)plan.ParentTeam));
+        }
+        // 4. Move the player out of the loan club's squad vectors and back into the parent club's squad vector.
+        if (field.Members is null) return;
+        foreach (var owner in plan.LoanGroup) RemoveFromList(owner + plan.ListOffset, plan.Member);
+        plan.AddToParent?.Invoke();
     }
 
     private nint? Locate(nint record, FieldLocation location) =>

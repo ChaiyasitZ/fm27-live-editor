@@ -30,6 +30,16 @@
     <Rectangle Height="1" Fill="{DynamicResource HairlineBrush}" />
 
     <StackPanel Spacing="8">
+      <TextBlock Classes="eyebrow" Text="EDITING" />
+      <ToggleSwitch IsChecked="{Binding AutoAbility}"
+                    OnContent="Auto-adjust CA/PA when editing attributes"
+                    OffContent="Auto-adjust CA/PA when editing attributes"
+                    ToolTip.Tip="When on, changing a player's attributes moves Current Ability (and raises Potential Ability if needed) so the game keeps your edits. Turn off to edit attributes independently." />
+    </StackPanel>
+
+    <Rectangle Height="1" Fill="{DynamicResource HairlineBrush}" />
+
+    <StackPanel Spacing="8">
       <TextBlock Classes="eyebrow" Text="CURRENCY" />
       <Grid ColumnDefinitions="*,Auto">
         <ListBox x:Name="CommonCurrencies" ItemsSource="{Binding CommonCurrencies}" SelectedItem="{Binding SelectedCommon}" Background="Transparent">

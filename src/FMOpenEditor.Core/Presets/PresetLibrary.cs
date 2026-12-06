@@ -7,6 +7,9 @@ public sealed class PresetLibrary
     public List<string> Errors { get; } = [];
     public string UserFolder { get; }
 
+    /// <summary>Raised whenever a user preset is added or deleted.</summary>
+    public event Action? Changed;
+
     public PresetLibrary(string builtInFolder, string userFolder)
     {
         UserFolder = userFolder;
@@ -40,10 +43,28 @@ public sealed class PresetLibrary
     {
         Directory.CreateDirectory(UserFolder);
         var safe = string.Concat(preset.Name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+        if (string.IsNullOrWhiteSpace(safe)) safe = "custom-preset";
         var path = Path.Combine(UserFolder, safe + ".json");
+        preset.IsBuiltIn = false;
         preset.Save(path);
         preset.SourcePath = path;
-        if (!Presets.Contains(preset)) Presets.Add(preset);
+        Presets.RemoveAll(p => !p.IsBuiltIn && string.Equals(p.SourcePath, path, StringComparison.OrdinalIgnoreCase));
+        Presets.Add(preset);
+        Presets.Sort((a, b) => a.Order != b.Order ? a.Order.CompareTo(b.Order) : string.CompareOrdinal(a.Name, b.Name));
+        Changed?.Invoke();
         return path;
+    }
+
+    public bool DeleteUserPreset(Preset preset)
+    {
+        if (preset.IsBuiltIn) return false;
+        var removed = Presets.Remove(preset);
+        if (!string.IsNullOrWhiteSpace(preset.SourcePath) && File.Exists(preset.SourcePath))
+        {
+            try { File.Delete(preset.SourcePath); }
+            catch (IOException) { }
+        }
+        if (removed) Changed?.Invoke();
+        return removed;
     }
 }

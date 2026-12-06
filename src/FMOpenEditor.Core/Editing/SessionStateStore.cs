@@ -29,6 +29,12 @@ public sealed class SavedTransferEntry
     public bool MoveMoney { get; set; } = true;
 }
 
+public sealed class SavedBookmarkEntry
+{
+    public EntityKind Kind { get; set; }
+    public int EntityId { get; set; }
+}
+
 /// <summary>
 /// Persists frozen/only-up attribute watches and scheduled transfers by game Unique ID, isolated per
 /// save identity so different careers never overwrite or auto-apply onto each other.
@@ -40,9 +46,10 @@ public sealed class SessionStateStore
     public string? SaveKey { get; set; }
     public List<SavedWatchEntry> Watches { get; set; } = [];
     public List<SavedTransferEntry> Transfers { get; set; } = [];
+    public List<SavedBookmarkEntry> Bookmarks { get; set; } = [];
 
     [JsonIgnore]
-    public bool IsEmpty => Watches.Count == 0 && Transfers.Count == 0;
+    public bool IsEmpty => Watches.Count == 0 && Transfers.Count == 0 && Bookmarks.Count == 0;
 
     public static string DefaultFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -149,6 +156,22 @@ public sealed class SessionStateStore
                     store.Transfers.Add(prev);
             }
         }
+
+        var seenBookmarks = new HashSet<(EntityKind, int)>();
+        foreach (var e in session.Shortlist.Items)
+        {
+            if (seenBookmarks.Add((e.Kind, e.Id)))
+                store.Bookmarks.Add(new SavedBookmarkEntry { Kind = e.Kind, EntityId = e.Id });
+        }
+        if (mergeUnresolvedFrom is not null && mergeUnresolvedFrom.SaveKey == store.SaveKey)
+        {
+            foreach (var prev in mergeUnresolvedFrom.Bookmarks)
+            {
+                if (seenBookmarks.Contains((prev.Kind, prev.EntityId))) continue;
+                if (session.Database.Find(prev.Kind, prev.EntityId) is null)
+                    store.Bookmarks.Add(prev);
+            }
+        }
         return store;
     }
 
@@ -165,6 +188,13 @@ public sealed class SessionStateStore
             && session.Database.Find(EntityKind.Player, t.PlayerId) is not null
             && session.Database.Find(EntityKind.Club, t.ToClubId) is not null);
         return (watches, transfers);
+    }
+
+    /// <summary>Counts how many stored bookmarks match live entities in <paramref name="session"/>.</summary>
+    public int CountMatchingBookmarks(EditorSession session)
+    {
+        if (SaveKey is not null && SaveKey != GetSaveKey(session)) return 0;
+        return Bookmarks.Count(b => session.Database.Find(b.Kind, b.EntityId) is not null);
     }
 
     public (int RestoredWatches, int RestoredTransfers) RestoreInto(EditorSession session, bool enforceSaveKey = false)
@@ -198,6 +228,13 @@ public sealed class SessionStateStore
             if (session.Transfers.RestoreScheduled(new ScheduledTransfer(req, t.Date, t.FromClubId)))
                 transfers++;
         }
+        var restoredBookmarks = 0;
+        foreach (var b in Bookmarks)
+        {
+            if (session.Database.Find(b.Kind, b.EntityId) is { } entity && session.Shortlist.Restore(entity))
+                restoredBookmarks++;
+        }
+        if (restoredBookmarks > 0) session.Shortlist.NotifyChanged();
         return (watches, transfers);
     }
 

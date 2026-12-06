@@ -1231,7 +1231,91 @@
           "0x0",
           "0x10"
         ],
-        "readOnly": true
+        "loanTermination": {
+          "slot": {
+            "path": [
+              "0xB0"
+            ],
+            "offset": "0x0"
+          },
+          "loanTeam": {
+            "path": [
+              "0xB0",
+              "0x0"
+            ],
+            "offset": "0x10"
+          },
+          "parentTeam": {
+            "path": [
+              "0xA8"
+            ],
+            "offset": "0x10"
+          },
+          "teamClubPath": [
+            "0x30"
+          ]
+        },
+        "members": {
+          "list": "0x38",
+          "siblingsPath": [
+            "0x30"
+          ],
+          "siblings": "0x18",
+          "donors": "Team",
+          "blockSizes": [144, 160, 192, 224, 256, 288, 320, 384, 448, 512]
+        },
+        "alsoStoreAt": [
+          {
+            "offset": "-0x158"
+          },
+          {
+            "offset": "-0x150"
+          }
+        ]
+      },
+      "Loan.Start": {
+        "offset": "0x44",
+        "type": "fmDate",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false,
+        "path": [
+          "0xB0",
+          "0x0"
+        ]
+      },
+      "Loan.Expiry": {
+        "offset": "0x48",
+        "type": "fmDate",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false,
+        "path": [
+          "0xB0",
+          "0x0"
+        ]
+      },
+      "Loan.MonthlyFee": {
+        "offset": "0xCC",
+        "type": "i32",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false,
+        "path": [
+          "0xB0",
+          "0x0"
+        ]
+      },
+      "Loan.UnusedFee": {
+        "offset": "0xD0",
+        "type": "i32",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": false,
+        "path": [
+          "0xB0",
+          "0x0"
+        ]
       },
       "Contract.ReleaseClause": {
         "offset": "0x68",

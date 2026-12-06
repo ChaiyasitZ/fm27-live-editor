@@ -1347,4 +1347,362 @@ public class BitFlagAndCatalogTests
         Assert.Equal(2_000_000, mem.ReadInt32(fin + 0x7CC));
         Assert.NotNull(session.Read(target, "Finance.EmbargoEnd"));
     }
+
+    [Fact]
+    public void Shortlist_session_state_scouting_and_user_presets_work()
+    {
+        var tempState = Path.Combine(Path.GetTempPath(), "fmoe-state-" + Guid.NewGuid().ToString("N") + ".json");
+        var tempPresets = Path.Combine(Path.GetTempPath(), "fmoe-user-presets-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var db = new DemoDatabase();
+            using var session = new EditorSession(db);
+            var players = session.GetAll(EntityKind.Player);
+            var club = session.GetAll(EntityKind.Club)[0];
+
+            var gk = players.First(p => Values.ToDouble(session.TryRead(p, "Pos.GK") ?? 0) >= 15);
+            var outfield = players.First(p => Values.ToDouble(session.TryRead(p, "Pos.GK") ?? 0) < 15);
+
+            // 1. Shortlist add / toggle / persist via SessionStateStore isolated by SaveKey.
+            var changes = 0;
+            session.Shortlist.Changed += () => changes++;
+            Assert.True(session.Shortlist.Add(outfield));
+            Assert.False(session.Shortlist.Add(outfield));
+            Assert.True(session.Shortlist.Add(club));
+            Assert.Equal(2, session.Shortlist.Count);
+            Assert.False(session.Shortlist.Toggle(club));
+            Assert.True(session.Shortlist.Toggle(club));
+            Assert.Equal(4, changes);
+
+            var captured = SessionStateStore.Capture(session);
+            Assert.False(captured.IsEmpty);
+            Assert.Equal(2, captured.Bookmarks.Count);
+            captured.Save(tempState);
+
+            using var db2 = new DemoDatabase();
+            using var s2 = new EditorSession(db2);
+            var reloadedStore = SessionStateStore.Load(tempState);
+            Assert.Equal(2, reloadedStore.CountMatchingBookmarks(s2));
+            reloadedStore.RestoreInto(s2, enforceSaveKey: true);
+            Assert.Equal(2, s2.Shortlist.Count);
+            Assert.True(s2.Shortlist.Contains(outfield));
+            Assert.True(s2.Shortlist.Contains(club));
+
+            // Mismatched SaveKey is ignored when enforceSaveKey is enabled.
+            reloadedStore.SaveKey = "save-different";
+            Assert.Equal(0, reloadedStore.CountMatchingBookmarks(s2));
+            using var db3 = new DemoDatabase();
+            using var s3 = new EditorSession(db3);
+            reloadedStore.RestoreInto(s3, enforceSaveKey: true);
+            Assert.Equal(0, s3.Shortlist.Count);
+
+            // 2. Positional ratings & FindSimilar respect GK vs outfield and sort by suitability / similarity.
+            var outfieldRatings = session.PositionalRatings(outfield);
+            Assert.NotEmpty(outfieldRatings);
+            Assert.All(outfieldRatings, r => Assert.InRange(r.EffectiveAbility, 1, 200));
+            Assert.True(outfieldRatings[0].EffectiveAbility >= outfieldRatings[^1].EffectiveAbility);
+
+            var gkRatings = session.PositionalRatings(gk);
+            Assert.NotEmpty(gkRatings);
+            Assert.Equal("GK", gkRatings[0].Position);
+
+            var similarOutfield = PlayerScouting.FindSimilar(session, outfield, 10);
+            Assert.NotEmpty(similarOutfield);
+            Assert.True(similarOutfield.Count <= 10);
+            Assert.DoesNotContain(similarOutfield, m => m.Player.Id == outfield.Id);
+            Assert.All(similarOutfield, m =>
+            {
+                Assert.InRange(m.SimilarityPercent, 0, 100);
+                Assert.True(Values.ToDouble(session.TryRead(m.Player, "Pos.GK") ?? 0) < 15);
+            });
+            for (var i = 1; i < similarOutfield.Count; i++)
+                Assert.True(similarOutfield[i - 1].SimilarityPercent >= similarOutfield[i].SimilarityPercent);
+
+            var similarGk = PlayerScouting.FindSimilar(session, gk, 10);
+            Assert.NotEmpty(similarGk);
+            Assert.DoesNotContain(similarGk, m => m.Player.Id == gk.Id);
+            Assert.All(similarGk, m => Assert.True(Values.ToDouble(session.TryRead(m.Player, "Pos.GK") ?? 0) >= 15));
+
+            // 3. PresetLibrary SaveUserPreset / DeleteUserPreset raise Changed and manage files cleanly.
+            var lib = new PresetLibrary(RepoFolder("presets"), tempPresets);
+            var libChanged = 0;
+            lib.Changed += () => libChanged++;
+            var custom = new Preset
+            {
+                Name = "Test Custom Boost",
+                Description = "Boost Morale to 20",
+                Target = EntityKind.Player,
+                Actions = [new PresetAction { Property = "Morale", Op = PresetOp.Set, Value = 20 }],
+            };
+            var path = lib.SaveUserPreset(custom);
+            Assert.True(File.Exists(path));
+            Assert.False(custom.IsBuiltIn);
+            Assert.Equal(1, libChanged);
+
+            var libReloaded = new PresetLibrary(RepoFolder("presets"), tempPresets);
+            Assert.Contains(libReloaded.Presets, p => p.Name == "Test Custom Boost" && !p.IsBuiltIn);
+
+            Assert.True(lib.DeleteUserPreset(custom));
+            Assert.False(File.Exists(path));
+            Assert.Equal(2, libChanged);
+            Assert.DoesNotContain(lib.Presets, p => p.Name == "Test Custom Boost");
+        }
+        finally
+        {
+            if (File.Exists(tempState)) File.Delete(tempState);
+            if (Directory.Exists(tempPresets)) Directory.Delete(tempPresets, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Fm27_definition_maps_loan_fields_and_termination_layout()
+    {
+        var def = GameDefinition.Load(Path.Combine(RepoFolder("definitions"), "fm27-27.0.1.json"));
+        var playerFields = def.Structs["Player"];
+
+        var loanClub = playerFields["Loan.Club"];
+        Assert.True(loanClub.IsMapped);
+        Assert.False(loanClub.ReadOnly);
+        Assert.NotNull(loanClub.LoanTermination);
+        Assert.Equal(["0xB0"], loanClub.LoanTermination!.Slot.Path);
+        Assert.Equal("0x0", loanClub.LoanTermination.Slot.Offset);
+        Assert.Equal(["0xB0", "0x0"], loanClub.LoanTermination.LoanTeam.Path);
+        Assert.Equal("0x10", loanClub.LoanTermination.LoanTeam.Offset);
+        Assert.Equal(["0xA8"], loanClub.LoanTermination.ParentTeam.Path);
+        Assert.Equal("0x10", loanClub.LoanTermination.ParentTeam.Offset);
+        Assert.NotNull(loanClub.Members);
+        Assert.Equal("0x38", loanClub.Members!.List);
+        Assert.Equal(2, loanClub.AlsoStoreAt?.Count);
+
+        foreach (var (key, offset, type) in new[]
+        {
+            ("Loan.Start", "0x44", FieldType.FmDate),
+            ("Loan.Expiry", "0x48", FieldType.FmDate),
+            ("Loan.MonthlyFee", "0xCC", FieldType.I32),
+            ("Loan.UnusedFee", "0xD0", FieldType.I32),
+        })
+        {
+            Assert.True(playerFields.TryGetValue(key, out var f) && f.IsMapped, $"Expected Player.{key} to be mapped");
+            Assert.Equal(offset, f.Offset);
+            Assert.Equal(type, f.Type);
+            Assert.Equal(["0xB0", "0x0"], f.Path);
+        }
+
+        var presets = new PresetLibrary(RepoFolder("presets"), Path.Combine(Path.GetTempPath(), "fmoe-none"));
+        Assert.Contains(presets.Presets, p => p.Name == "Terminate loan");
+    }
+
+    [Fact]
+    public void Terminate_loan_updates_memory_squads_selections_undo_and_chained_transfer()
+    {
+        var m = new FakeMemory().Map(Module, 0x1000).Map(Heap, 0x12000);
+        const long SelectionVt = 0x8888;
+
+        // Roots
+        m.I64(Module + 0x800, Heap);          // Players vector
+        m.I64(Module + 0x900, Heap + 0x100);  // Clubs array
+        m.I64(Module + 0xA00, Heap + 0x200);  // Teams array
+
+        nint p1 = Heap + 0x1400, p2 = Heap + 0x1800, p3 = Heap + 0x1C00;
+        nint clubA = Heap + 0x2000, clubB = Heap + 0x2100, clubC = Heap + 0x2200, clubDonor = Heap + 0x2300;
+        nint teamA = Heap + 0x3000, teamB = Heap + 0x3100, teamB2 = Heap + 0x3200, teamC = Heap + 0x3300, teamDonor = Heap + 0x3400;
+        nint fullContract = Heap + 0x4000, secTable = Heap + 0x4200, loanContract = Heap + 0x4400;
+        nint selB = Heap + 0x9000;
+
+        m.I64(Heap, Heap + 0x500); m.I64(Heap + 8, Heap + 0x518);
+        m.I64(Heap + 0x500, p1); m.I64(Heap + 0x508, p2); m.I64(Heap + 0x510, p3);
+        m.I64(Heap + 0x100, Heap + 0x600); m.I32(Heap + 0x108, 4);
+        m.I64(Heap + 0x600, clubA); m.I64(Heap + 0x608, clubB); m.I64(Heap + 0x610, clubC); m.I64(Heap + 0x618, clubDonor);
+        m.I64(Heap + 0x200, Heap + 0x700); m.I32(Heap + 0x208, 5);
+        m.I64(Heap + 0x700, teamA); m.I64(Heap + 0x708, teamB); m.I64(Heap + 0x710, teamB2);
+        m.I64(Heap + 0x718, teamC); m.I64(Heap + 0x720, teamDonor);
+
+        void Vector(nint at, nint storage, int capacity, params nint[] items)
+        {
+            for (var i = 0; i < items.Length; i++) m.I64(storage + i * 8, items[i]);
+            m.I64(at, storage); m.I64(at + 8, storage + items.Length * 8); m.I64(at + 16, storage + capacity * 8);
+        }
+
+        List<nint> ReadVec(nint at)
+        {
+            var b = m.ReadPointer(at);
+            var e = m.ReadPointer(at + 8);
+            var res = new List<nint>();
+            for (var ptr = b; ptr < e; ptr += 8) res.Add(m.ReadPointer(ptr));
+            return res;
+        }
+
+        // Clubs and their team lists
+        m.I32(clubA + 0xC, 10); Vector(clubA + 0x18, Heap + 0x5000, 2, teamA);
+        m.I32(clubB + 0xC, 20); Vector(clubB + 0x18, Heap + 0x5100, 2, teamB, teamB2);
+        m.I32(clubC + 0xC, 30); Vector(clubC + 0x18, Heap + 0x5200, 2, teamC);
+        m.I32(clubDonor + 0xC, 40); Vector(clubDonor + 0x18, Heap + 0x5300, 2, teamDonor);
+
+        // Teams: teamA is initially FULL (cap 1, holds p3) so returning p1 exercises donor swap with teamDonor!
+        m.I32(teamA + 0xC, 100); m.I64(teamA + 0x30, clubA); Vector(teamA + 0x38, Heap + 0x6000, 1, p3);
+        m.I32(teamB + 0xC, 200); m.I64(teamB + 0x30, clubB); Vector(teamB + 0x38, Heap + 0x6100, 4, p1, p2);
+        m.I32(teamB2 + 0xC, 201); m.I64(teamB2 + 0x30, clubB); Vector(teamB2 + 0x38, Heap + 0x6200, 2);
+        m.I32(teamC + 0xC, 300); m.I64(teamC + 0x30, clubC); Vector(teamC + 0x38, Heap + 0x6300, 4);
+        m.I32(teamDonor + 0xC, 400); m.I64(teamDonor + 0x30, clubDonor); Vector(teamDonor + 0x38, Heap + 0x6400, 6);
+
+        // Players: p1 (parent clubA, loaned to clubB), p2 (clubB teammate), p3 (clubA teammate)
+        m.I32(p1 + 0x8, 42); m.I32(p1 + 0xC, 701);
+        m.I64(p1 + 0xA8, fullContract);
+        m.I64(p1 + 0xB0, secTable);
+        m.I64(p1 - 0x158, teamB);
+        m.I64(p1 - 0x150, teamB);
+
+        m.I32(p2 + 0x8, 43); m.I32(p2 + 0xC, 702);
+        m.I32(p3 + 0x8, 44); m.I32(p3 + 0xC, 703);
+
+        m.I64(fullContract + 0x10, teamA);
+        m.I64(fullContract + 0x18, teamA);
+        m.Bytes(fullContract + 0x57, 0x02); // loan-listed bit on
+
+        m.I64(secTable + 0x0, loanContract);
+        m.I64(loanContract + 0x10, teamB);
+        m.I16(loanContract + 0x44, 182); m.I16(loanContract + 0x46, 2026); // 2026-07-01 (dayBase 1)
+        m.I16(loanContract + 0x48, 151); m.I16(loanContract + 0x4A, 2027); // 2027-05-31
+        m.I32(loanContract + 0xCC, 50_000);
+        m.I32(loanContract + 0xD0, 75_000);
+
+        // Club B human selection containing p1 (42) and p2 (43)
+        m.I64(selB, SelectionVt);
+        Vector(selB + 0x8, Heap + 0x9400, 2, p1, p2);
+        for (var i = 0; i < 26; i++) m.I32(selB + 0x28 + i * 4, unchecked((int)0xFFFFFFFF));
+        m.I32(selB + 0x28, 42);
+        m.I32(selB + 0x2C, 43);
+
+        var members = new MemberListDef { List = "0x38", SiblingsPath = ["0x30"], Siblings = "0x18", Donors = "Team" };
+        var def = new GameDefinition
+        {
+            DateDayBase = 1,
+            Selections = new SelectionDef { Class = "Sel", List = "0x8", Slots = "0x28", Count = 26, PersonId = "0x8" },
+            Roots =
+            {
+                ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] },
+                ["Clubs"] = new RootDef { ModuleOffset = "0x900", Deref = ["0x0"] },
+                ["Teams"] = new RootDef { ModuleOffset = "0xA00", Deref = ["0x0"] },
+            },
+            Collections =
+            {
+                ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerRange, BeginOffset = "0x0", EndOffset = "0x8" },
+                ["Club"] = new CollectionDef { Root = "Clubs", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+                ["Team"] = new CollectionDef { Root = "Teams", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+            },
+            Structs =
+            {
+                ["Club"] = new() { ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 } },
+                ["Team"] = new() { ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 } },
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["Contract.Club"] = new FieldDef
+                    {
+                        Offset = "0x30",
+                        Type = FieldType.EntityPtr,
+                        Path = ["0xA8", "0x10"],
+                        StoreAt = new FieldLocation { Path = ["0xA8"], Offset = "0x10" },
+                        StoreTarget = ["0x18", "0x0"],
+                        Members = members,
+                        AlsoStoreAt =
+                        [
+                            new FieldLocation { Path = ["0xA8"], Offset = "0x18" },
+                            new FieldLocation { Offset = "-0x158" },
+                            new FieldLocation { Offset = "-0x150" },
+                        ],
+                    },
+                    ["Contract.LoanListed"] = new FieldDef { Offset = "0x57", Path = ["0xA8"], Type = FieldType.Bool, Mask = "0x2" },
+                    ["Loan.Club"] = new FieldDef
+                    {
+                        Offset = "0x30",
+                        Type = FieldType.EntityPtr,
+                        Path = ["0xB0", "0x0", "0x10"],
+                        LoanTermination = new LoanTerminationDef(),
+                        Members = members,
+                        AlsoStoreAt =
+                        [
+                            new FieldLocation { Offset = "-0x158" },
+                            new FieldLocation { Offset = "-0x150" },
+                        ],
+                    },
+                    ["Loan.Start"] = new FieldDef { Offset = "0x44", Path = ["0xB0", "0x0"], Type = FieldType.FmDate },
+                    ["Loan.Expiry"] = new FieldDef { Offset = "0x48", Path = ["0xB0", "0x0"], Type = FieldType.FmDate },
+                    ["Loan.MonthlyFee"] = new FieldDef { Offset = "0xCC", Path = ["0xB0", "0x0"], Type = FieldType.I32 },
+                    ["Loan.UnusedFee"] = new FieldDef { Offset = "0xD0", Path = ["0xB0", "0x0"], Type = FieldType.I32 },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(m, def, Module, 0x1000, "test");
+        db.UseMoveClasses((nint)SelectionVt, [selB], 0);
+        using var session = new EditorSession(db);
+        var player = db.Find(EntityKind.Player, 701)!;
+        var targetClub = db.Find(EntityKind.Club, 30)!;
+
+        // 1. Loan fields read properly and non-null reassignment of Loan.Club is refused.
+        Assert.Equal(20, session.Read(player, "Loan.Club"));
+        Assert.Equal(new DateOnly(2026, 7, 1), session.Read(player, "Loan.Start"));
+        Assert.Equal(new DateOnly(2027, 5, 31), session.Read(player, "Loan.Expiry"));
+        Assert.Equal(50_000L, session.Read(player, "Loan.MonthlyFee"));
+        Assert.Equal(75_000L, session.Read(player, "Loan.UnusedFee"));
+        Assert.NotNull(db.WriteProblem(player, "Loan.Club", targetClub.Id));
+        Assert.Throws<NotSupportedException>(() => db.Write(player, "Loan.Club", targetClub.Id));
+
+        // 2. Direct edits to Loan.Expiry / Loan.MonthlyFee save and undo cleanly.
+        session.Set(player, "Loan.Expiry", new DateOnly(2027, 1, 15));
+        session.Set(player, "Loan.MonthlyFee", 100_000L);
+        Assert.Empty(session.Save());
+        Assert.Equal(new DateOnly(2027, 1, 15), db.Read(player, "Loan.Expiry"));
+        Assert.Equal(100_000L, db.Read(player, "Loan.MonthlyFee"));
+        session.UndoLastSave();
+        Assert.Equal(new DateOnly(2027, 5, 31), db.Read(player, "Loan.Expiry"));
+        Assert.Equal(50_000L, db.Read(player, "Loan.MonthlyFee"));
+
+        // 3. TerminateLoan via preset / service updates slot 0, squad vectors, -0x158/-0x150, selection, and LoanListed.
+        Assert.True(session.Transfers.CanTerminateLoan);
+        Assert.True(session.Transfers.IsOnLoan(player));
+        Assert.Contains("loan", session.Transfers.Problem(new TransferRequest(player, targetClub)));
+
+        var presets = new PresetLibrary(RepoFolder("presets"), Path.Combine(Path.GetTempPath(), "fmoe-none"));
+        var res = PresetEngine.Apply(session, presets.Presets.Single(p => p.Name == "Terminate loan"), [player]);
+        Assert.True(res.Changes >= 1);
+        Assert.Empty(session.Save());
+
+        Assert.Equal(0, m.ReadPointer(secTable + 0x0));
+        Assert.Equal(teamA, m.ReadPointer(p1 - 0x158));
+        Assert.Equal(teamA, m.ReadPointer(p1 - 0x150));
+        Assert.DoesNotContain(p1, ReadVec(teamB + 0x38));
+        Assert.Contains(p2, ReadVec(teamB + 0x38));
+        Assert.Contains(p1, ReadVec(teamA + 0x38));
+        Assert.Contains(p3, ReadVec(teamA + 0x38));
+        Assert.Equal(uint.MaxValue, m.ReadUInt32(selB + 0x28));
+        Assert.Equal(43u, m.ReadUInt32(selB + 0x2C));
+        Assert.Null(session.TryRead(player, "Loan.Club"));
+        Assert.Equal(false, session.Read(player, "Contract.LoanListed"));
+
+        // 4. UndoLastSave reverts EVERY byte back to the active loan state.
+        session.UndoLastSave();
+        Assert.Equal(loanContract, m.ReadPointer(secTable + 0x0));
+        Assert.Equal(teamB, m.ReadPointer(p1 - 0x158));
+        Assert.Equal(teamB, m.ReadPointer(p1 - 0x150));
+        Assert.Contains(p1, ReadVec(teamB + 0x38));
+        Assert.DoesNotContain(p1, ReadVec(teamA + 0x38));
+        Assert.Equal(42u, m.ReadUInt32(selB + 0x28));
+        Assert.Equal(20, session.TryRead(player, "Loan.Club"));
+
+        // 5. Staging TerminateLoan + Transfer to Club C in ONE Save batch applies Loan.Club first, then Contract.Club!
+        session.Transfers.TerminateLoan(player);
+        Assert.Null(session.Transfers.Problem(new TransferRequest(player, targetClub)));
+        Assert.Equal(TransferOutcome.Done, session.Transfers.Transfer(new TransferRequest(player, targetClub)));
+        Assert.Empty(session.Save());
+
+        Assert.Equal(0, m.ReadPointer(secTable + 0x0));
+        Assert.Equal(teamC, m.ReadPointer(fullContract + 0x10));
+        Assert.Equal(teamC, m.ReadPointer(p1 - 0x158));
+        Assert.Equal(teamC, m.ReadPointer(p1 - 0x150));
+        Assert.DoesNotContain(p1, ReadVec(teamB + 0x38));
+        Assert.DoesNotContain(p1, ReadVec(teamA + 0x38));
+        Assert.Contains(p1, ReadVec(teamC + 0x38));
+    }
 }
