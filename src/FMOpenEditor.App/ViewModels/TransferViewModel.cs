@@ -93,6 +93,22 @@ public sealed partial class TransferViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(ConfirmCommand))]
     private bool _useInGameEngine;
 
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsLoanDeal), nameof(Eyebrow), nameof(ConfirmButtonText), nameof(Problem), nameof(HasProblem), nameof(Summary), nameof(ShowNativeEngineOption), nameof(ShowMoveMoneyOption), nameof(ShowSilentCareerNote))]
+    [NotifyCanExecuteChangedFor(nameof(ConfirmCommand))]
+    private bool _isPermanent = true;
+
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(Problem), nameof(HasProblem), nameof(Summary))]
+    [NotifyCanExecuteChangedFor(nameof(ConfirmCommand))]
+    private DateTime? _loanExpiry;
+
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(Problem), nameof(HasProblem), nameof(Summary))]
+    [NotifyCanExecuteChangedFor(nameof(ConfirmCommand))]
+    private decimal? _loanMonthlyFee = 0;
+
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(Problem), nameof(HasProblem), nameof(Summary))]
+    [NotifyCanExecuteChangedFor(nameof(ConfirmCommand))]
+    private decimal? _loanUnusedFee = 0;
+
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasScheduled))] private string? _scheduledText;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasActiveLoan), nameof(CanTerminateLoan))] private string? _loanBannerText;
 
@@ -102,19 +118,30 @@ public sealed partial class TransferViewModel : ObservableObject
         set => IsNow = !value;
     }
 
+    public bool IsLoanDeal
+    {
+        get => !IsPermanent;
+        set => IsPermanent = !value;
+    }
+
+    public bool IsStaff => Player.Kind == EntityKind.Staff;
+    public bool CanCreateLoan => !IsStaff && _session.Transfers.CanCreateLoan;
+    public string Eyebrow => IsStaff ? "STAFF MOVE" : IsLoanDeal ? "LOAN DEAL" : "TRANSFER";
+    public string ConfirmButtonText => IsLoanDeal ? "Send on loan" : "Transfer";
+
     public bool HasClub => SelectedClub is not null;
     public bool HasResults => Results.Count > 0;
     public bool HasSearchHint => SearchHint is not null;
     public bool HasScheduled => ScheduledText is not null;
     public bool HasActiveLoan => LoanBannerText is not null;
     public bool CanTerminateLoan => HasActiveLoan && _session.Transfers.CanTerminateLoan;
-    public bool CanEditWage => _session.CanEdit(EntityKind.Player, "Contract.Wage");
-    public bool CanEditExpiry => _session.CanEdit(EntityKind.Player, "Contract.Expiry");
+    public bool CanEditWage => _session.CanEdit(Player.Kind, "Contract.Wage");
+    public bool CanEditExpiry => _session.CanEdit(Player.Kind, "Contract.Expiry");
     public bool CanMoveMoney => _session.CanEdit(EntityKind.Club, "Finance.Balance");
-    public bool CanUseInGameEngine => _session.Transfers.CanUseInGameEngine;
-    public bool ShowNativeEngineOption => CanUseInGameEngine;
-    public bool ShowMoveMoneyOption => CanMoveMoney && !(UseInGameEngine && IsNow);
-    public bool ShowSilentCareerNote => IsLive && !(UseInGameEngine && IsNow);
+    public bool CanUseInGameEngine => !IsStaff && _session.Transfers.CanUseInGameEngine;
+    public bool ShowNativeEngineOption => CanUseInGameEngine && IsPermanent;
+    public bool ShowMoveMoneyOption => IsPermanent && CanMoveMoney && !(UseInGameEngine && IsNow);
+    public bool ShowSilentCareerNote => IsPermanent && !IsStaff && IsLive && !(UseInGameEngine && IsNow);
     public bool IsLive => _session.Database.IsLive;
     public DateTime GameDate => _session.GameDate.ToDateTime(TimeOnly.MinValue);
 
@@ -146,9 +173,10 @@ public sealed partial class TransferViewModel : ObservableObject
 
         var game = session.GameDate;
         _date = game.AddMonths(1).ToDateTime(TimeOnly.MinValue);
+        _loanExpiry = new DateOnly(game.Year + 1, 5, 31).ToDateTime(TimeOnly.MinValue);
         var expiry = session.TryRead(player, "Contract.Expiry") as DateOnly?;
         _contractExpiry = (expiry is { } e && e > game.AddMonths(6) ? e : game.AddYears(3)).ToDateTime(TimeOnly.MinValue);
-        _useInGameEngine = session.Transfers.CanUseInGameEngine;
+        _useInGameEngine = !IsStaff && session.Transfers.CanUseInGameEngine;
         RefreshScheduled();
         RefreshLoan();
         Results.CollectionChanged += (_, _) =>
@@ -248,11 +276,29 @@ public sealed partial class TransferViewModel : ObservableObject
         };
     }
 
+    private LoanRequest? BuildLoanRequest()
+    {
+        if (SelectedClub is null) return null;
+        return new LoanRequest(Player, SelectedClub.Club)
+        {
+            Expiry = LoanExpiry is { } e ? DateOnly.FromDateTime(e) : null,
+            MonthlyFee = Money.ToBase((double)(LoanMonthlyFee ?? 0)),
+            UnusedFee = Money.ToBase((double)(LoanUnusedFee ?? 0)),
+        };
+    }
+
     public string? Problem
     {
         get
         {
-            if (!_session.Transfers.CanTransfer) return "Moving players isn't supported for this game version yet.";
+            if (IsLoanDeal)
+            {
+                if (!CanCreateLoan) return "Creating new loan deals isn't supported for this game version yet.";
+                if (SelectedClub is null) return null;
+                return BuildLoanRequest() is { } lr ? _session.Transfers.SendOnLoanProblem(lr) : null;
+            }
+            if (!_session.Transfers.CanTransferEntity(Player))
+                return IsStaff ? "Moving staff isn't supported for this game version yet." : "Moving players isn't supported for this game version yet.";
             if (SelectedClub is null) return null;
             if (IsFuture && Date is null) return "Pick the date of the move.";
             return Request() is { } r ? _session.Transfers.Problem(r) : null;
@@ -266,12 +312,18 @@ public sealed partial class TransferViewModel : ObservableObject
         get
         {
             if (SelectedClub is null) return "";
-            var fee = Fee is > 0 ? $"for {Values.FormatMoney(Money.ToBase((double)Fee))}" : "on a free";
+            if (IsLoanDeal)
+            {
+                var until = LoanExpiry is { } e ? $" until {DateOnly.FromDateTime(e):dd MMM yyyy}" : "";
+                var fee = LoanMonthlyFee is > 0 ? $" ({Values.FormatMoney(Money.ToBase((double)LoanMonthlyFee))}/month)" : "";
+                return $"{PlayerName} joins {SelectedClub.Name} on loan{until}{fee}.";
+            }
+            var feeText = Fee is > 0 ? $"for {Values.FormatMoney(Money.ToBase((double)Fee))}" : "on a free";
             var when = IsNow || Date is null ? "now" : $"on {DateOnly.FromDateTime(Date.Value):dd MMM yyyy}";
             var suffix = CanUseInGameEngine && UseInGameEngine && (IsNow || Date is null)
                 ? " (official in-game deal with news)"
                 : "";
-            return $"{PlayerName} joins {SelectedClub.Name} {fee}, {when}{suffix}.";
+            return $"{PlayerName} joins {SelectedClub.Name} {feeText}, {when}{suffix}.";
         }
     }
 
@@ -280,6 +332,25 @@ public sealed partial class TransferViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanConfirm))]
     private void Confirm()
     {
+        if (IsLoanDeal)
+        {
+            if (BuildLoanRequest() is not { } loanReq) return;
+            try
+            {
+                _session.Transfers.SendOnLoan(loanReq);
+                var club = SelectedClub!.Name;
+                _status(_session.AutoSave
+                    ? $"{PlayerName} joined {club} on loan."
+                    : $"{PlayerName} joins {club} on loan. Save changes to apply in the game.");
+                CloseRequested?.Invoke();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+            {
+                _status(ex.Message);
+            }
+            return;
+        }
+
         if (Request() is not { } request) return;
         try
         {

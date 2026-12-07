@@ -96,6 +96,7 @@ public sealed class DemoDatabase : IGameDatabase
             ValueKind.Date or ValueKind.Reference => null,
             ValueKind.Money => 0L,
             ValueKind.Decimal => 0d,
+            ValueKind.BitMask64 => 0UL,
             _ => (int)Math.Max(0, def.Min),
         };
     }
@@ -220,6 +221,29 @@ public sealed class DemoDatabase : IGameDatabase
                 dict["Loan.UnusedFee"] = (long)((loanCount % 3 + 1) * 75_000);
                 loanCount++;
             }
+        }
+
+        // Seed realistic FM27 player traits (PreferredMoves) deterministically without touching _rng.
+        for (var i = 0; i < players.Count; i++)
+        {
+            var p = players[i];
+            var dict = _values[(EntityKind.Player, p.Id)];
+            var isGk = dict.GetValueOrDefault("Pos.GK") is int gk && gk >= 15;
+            ulong mask = 0UL;
+            if (isGk)
+            {
+                if (i % 2 == 0) mask |= 1UL << 63; // Plays Ball With Feet
+                if (i % 3 == 0) mask |= 1UL << 55; // Uses Long Throw To Start Counter Attacks
+            }
+            else
+            {
+                if (i % 3 == 0) mask |= 1UL << 10; // Places Shots
+                if (i % 4 == 0) mask |= 1UL << 7;  // Tries Killer Balls Often
+                if (i % 5 == 0) mask |= 1UL << 20; // Plays One-Twos
+                if (i % 7 == 0) mask |= 1UL << 57; // Cuts Inside From Left Wing
+                if (i % 9 == 0) mask |= 1UL << 13; // Likes To Try To Break Offside Trap
+            }
+            dict[PlayerTraitsCatalog.PropertyKey] = mask;
         }
     }
 

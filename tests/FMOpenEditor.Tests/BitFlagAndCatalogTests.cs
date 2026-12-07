@@ -1910,4 +1910,272 @@ public class BitFlagAndCatalogTests
         remoteMem.CanExecuteRemoteCode = false;
         Assert.False(session.Transfers.CanUseInGameEngine);
     }
+
+    [Fact]
+    public void Native_player_actions_2hop_resolver_stub_and_squad_execution_work()
+    {
+        // 1. Verify fm27-27.0.1.json contains all three nativeActions definitions.
+        var fm27 = GameDefinition.Load(Path.Combine(RepoFolder("definitions"), "fm27-27.0.1.json"));
+        Assert.NotNull(fm27.NativeActions);
+        Assert.True(fm27.NativeActions!.ContainsKey("RemoveInjuries"));
+        Assert.True(fm27.NativeActions.ContainsKey("RemoveUnhappiness"));
+        Assert.True(fm27.NativeActions.ContainsKey("RemoveBans"));
+
+        // 2. Verify 2-hop ResolveNativeActionFromVtable (vtable[7] -> helper -> engine fn) & 52-byte stub.
+        var mem = new FakeMemory().Map(Module, 0x4000, writable: false).Map(Heap, 0x4000);
+        nint vt = Module + 0x100;
+        nint slot7 = Module + 0x300;
+        nint helper = Module + 0x600;
+        nint engineFn = Module + 0x1200;
+        mem.I64(vt + 7 * 8, slot7);
+        var rel1 = (int)(helper - (slot7 + 0x10 + 3 + 5));
+        var rel2 = (int)(engineFn - (helper + 0x30 + 3 + 5));
+        mem.Bytes(slot7 + 0x10, 0x4C, 0x89, 0xC1, 0xE8, (byte)rel1, (byte)(rel1 >> 8), (byte)(rel1 >> 16), (byte)(rel1 >> 24));
+        mem.Bytes(helper + 0x30, 0x4C, 0x89, 0xF9, 0xE8, (byte)rel2, (byte)(rel2 >> 8), (byte)(rel2 >> 16), (byte)(rel2 >> 24));
+
+        var resolved = LiveDatabase.ResolveNativeActionFromVtable(mem, Module, 0x4000, vt, fm27.NativeActions["RemoveInjuries"]);
+        Assert.Equal(engineFn, resolved);
+
+        var stub = LiveDatabase.BuildNativePlayerActionStub();
+        Assert.Equal(52, stub.Length);
+        Assert.Equal(0x53, stub[0]);  // push rbx
+        Assert.Equal(0xC3, stub[^1]); // ret
+
+        // 3. Verify live single-player and squad-wide native action execution (skipping non-injured players in squad mode).
+        var executedPersons = new List<nint>();
+        var remoteMem = new FakeRemoteMemory(mem, (paramBlock, _) =>
+        {
+            var person = (nint)System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(paramBlock.AsSpan(0x00));
+            executedPersons.Add(person);
+            var outBlock = (byte[])paramBlock.Clone();
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(outBlock.AsSpan(0x14), (int)LiveDatabase.NativeActionSuccessCode);
+            return new RemoteCallResult(true, LiveDatabase.NativeActionSuccessCode, outBlock);
+        });
+
+        nint club = Heap + 0x200;
+        nint pInj = Heap + 0x600;
+        nint pFit = Heap + 0x900;
+        nint injHolder = Heap + 0xC00;
+        nint injVecData = Heap + 0xD00;
+        nint injElem = Heap + 0xE00;
+        nint contractInj = Heap + 0xF00;
+        nint contractFit = Heap + 0x1000;
+        nint team = Heap + 0x1100;
+
+        mem.I64(Module + 0x800, Heap);
+        mem.I64(Heap, Heap + 0x80);
+        mem.I32(Heap + 8, 2);
+        mem.I64(Heap + 0x80, pInj);
+        mem.I64(Heap + 0x88, pFit);
+
+        mem.I64(Module + 0x810, Heap + 0x20);
+        mem.I64(Heap + 0x20, Heap + 0x90);
+        mem.I32(Heap + 0x28, 1);
+        mem.I64(Heap + 0x90, club);
+
+        mem.I32(club + 0xC, 1);
+        mem.I64(team + 0x30, club);
+        mem.I32(pInj + 0xC, 101);
+        mem.I64(pInj + 0xA8, contractInj);
+        mem.I64(contractInj + 0x10, team);
+        mem.I64(pInj - 0x190, injHolder);
+        mem.I64(injHolder + 0x0, injVecData);
+        mem.I64(injHolder + 0x8, injVecData + 8);
+        mem.I64(injVecData, injElem);
+        mem.I32(injElem + 0x28, 14); // 14 days injured
+
+        mem.I32(pFit + 0xC, 102);
+        mem.I64(pFit + 0xA8, contractFit);
+        mem.I64(contractFit + 0x10, team);
+
+        var def = new GameDefinition
+        {
+            Roots =
+            {
+                ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] },
+                ["Clubs"] = new RootDef { ModuleOffset = "0x810", Deref = ["0x0"] },
+            },
+            Collections =
+            {
+                ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+                ["Club"] = new CollectionDef { Root = "Clubs", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+            },
+            Structs =
+            {
+                ["Club"] = new() { ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 } },
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["Contract.Club"] = new FieldDef { Offset = "0x30", Path = ["0xA8", "0x10"], Type = FieldType.EntityPtr },
+                    ["IsInjured"] = new FieldDef { Offset = "0x0", Path = ["-0x190"], Type = FieldType.ListFlag, ElementOffset = "0x28", ElementBytes = 4 },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(remoteMem, def, Module, 0x4000, "test");
+        db.UseNativeActionFunction(NativePlayerAction.RemoveInjuries, engineFn);
+        using var session = new EditorSession(db);
+
+        var clubEnt = db.Find(EntityKind.Club, 1)!;
+        var res = session.RunQuickAction(clubEnt, NativePlayerAction.RemoveInjuries);
+        Assert.True(res.UsedNativeEngine);
+        Assert.Equal(1, res.AffectedCount);
+        Assert.Equal([pInj], executedPersons);
+
+        // 4. Graceful DemoDatabase fallback via RunQuickAction stages & saves cleanly.
+        using var demo = new DemoDatabase();
+        using var demoSession = new EditorSession(demo);
+        var injuredDemo = demoSession.GetAll(EntityKind.Player).First(p => demoSession.TryRead(p, "IsInjured") is true);
+        var demoRes = demoSession.RunQuickAction(injuredDemo, NativePlayerAction.RemoveInjuries, saveImmediately: true);
+        Assert.False(demoRes.UsedNativeEngine);
+        Assert.Equal(1, demoRes.AffectedCount);
+        Assert.Equal(false, demo.Read(injuredDemo, "IsInjured"));
+        Assert.Equal(10000, demo.Read(injuredDemo, "Condition"));
+    }
+
+    [Fact]
+    public void Staff_move_and_send_on_loan_work_in_TransferService()
+    {
+        using var demo = new DemoDatabase();
+        using var session = new EditorSession(demo);
+
+        // 1. Staff transfer with Save + Undo
+        Assert.True(session.Transfers.CanTransferStaff);
+        var staff = session.GetAll(EntityKind.Staff).First(s => session.TryRead(s, "Contract.Club") is int);
+        var origClubId = (int)session.Read(staff, "Contract.Club")!;
+        var destClub = session.GetAll(EntityKind.Club).First(c => c.Id != origClubId);
+        Assert.True(session.Transfers.CanTransferEntity(staff));
+        Assert.Contains("only available for players", session.Transfers.Problem(new TransferRequest(staff, destClub) { UseInGameEngine = true }));
+
+        var moveReq = new TransferRequest(staff, destClub) { Wage = 25_000 };
+        Assert.Null(session.Transfers.Problem(moveReq));
+        Assert.Equal(TransferOutcome.Done, session.Transfers.Transfer(moveReq));
+        Assert.Empty(session.Save());
+        Assert.Equal(destClub.Id, demo.Read(staff, "Contract.Club"));
+        Assert.Equal(25_000L, demo.Read(staff, "Contract.Wage"));
+        session.UndoLastSave();
+        Assert.Equal(origClubId, demo.Read(staff, "Contract.Club"));
+
+        // 2. Send on loan guards + execution + Undo
+        Assert.True(session.Transfers.CanCreateLoan);
+        var freeAgent = session.GetAll(EntityKind.Player).First(p => session.TryRead(p, "Contract.Club") is null);
+        Assert.Contains("Free agents", session.Transfers.SendOnLoanProblem(new LoanRequest(freeAgent, destClub)));
+
+        var player = session.GetAll(EntityKind.Player).First(p => session.TryRead(p, "Contract.Club") is int && session.TryRead(p, "Loan.Club") is null);
+        var parentId = (int)session.Read(player, "Contract.Club")!;
+        var parentClub = demo.Find(EntityKind.Club, parentId)!;
+        var loanClub = session.GetAll(EntityKind.Club).First(c => c.Id != parentId);
+        Assert.Contains("own parent club", session.Transfers.SendOnLoanProblem(new LoanRequest(player, parentClub)));
+
+        var expiry = new DateOnly(2027, 5, 31);
+        var loanReq = new LoanRequest(player, loanClub) { Expiry = expiry, MonthlyFee = 120_000, UnusedFee = 180_000 };
+        Assert.Null(session.Transfers.SendOnLoanProblem(loanReq));
+        Assert.True(session.Transfers.SendOnLoan(loanReq) >= 4);
+        Assert.Empty(session.Save());
+        Assert.Equal(loanClub.Id, demo.Read(player, "Loan.Club"));
+        Assert.Equal(expiry, demo.Read(player, "Loan.Expiry"));
+        Assert.Equal(120_000L, demo.Read(player, "Loan.MonthlyFee"));
+        Assert.Equal(180_000L, demo.Read(player, "Loan.UnusedFee"));
+
+        session.UndoLastSave();
+        Assert.Null(demo.Read(player, "Loan.Club"));
+    }
+
+    [Fact]
+    public void Player_traits_64bit_catalog_conflicts_and_u64_live_memory_roundtrip_work()
+    {
+        // 1. All 61 FM27 traits have unique bits in 0..63 and skip unused 48, 49, 53.
+        Assert.Equal(61, PlayerTraitsCatalog.All.Count);
+        Assert.Equal(61, PlayerTraitsCatalog.All.Select(t => t.Bit).Distinct().Count());
+        Assert.False(PlayerTraitsCatalog.ByBit.ContainsKey(48));
+        Assert.False(PlayerTraitsCatalog.ByBit.ContainsKey(49));
+        Assert.False(PlayerTraitsCatalog.ByBit.ContainsKey(53));
+        Assert.Equal("Plays Ball With Feet", PlayerTraitsCatalog.ByBit[63].Name);
+
+        // 2. Conflict auto-clearing works for mutually exclusive pairs.
+        var mask = PlayerTraitsCatalog.Toggle(0UL, 0, true); // Runs With Ball Down Left
+        mask = PlayerTraitsCatalog.Toggle(mask, 1, true, clearConflicts: true); // Runs With Ball Down Right
+        Assert.Equal(1UL << 1, mask);
+        mask = PlayerTraitsCatalog.Toggle(mask, 37, true); // Dives Into Tackles
+        mask = PlayerTraitsCatalog.Toggle(mask, 38, true, clearConflicts: true); // Does Not Dive Into Tackles
+        Assert.Equal((1UL << 1) | (1UL << 38), mask);
+
+        // 3. Exact 64-bit u64 read/write on LiveDatabase preserves high bit 63 (beyond double's 53-bit mantissa!).
+        var m = new FakeMemory().Map(Module, 0x1000, writable: false).Map(Heap, 0x2000);
+        nint p = Heap + 0x200;
+        m.I64(Module + 0x800, Heap);
+        m.I64(Heap, Heap + 0x80);
+        m.I32(Heap + 8, 1);
+        m.I64(Heap + 0x80, p);
+        m.I32(p + 0xC, 55);
+        ulong initial = (1UL << 63) | (1UL << 57) | (1UL << 10) | (1UL << 0);
+        m.I64(p + 0xC0, unchecked((long)initial));
+
+        var def = new GameDefinition
+        {
+            Roots = { ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] } },
+            Collections = { ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" } },
+            Structs =
+            {
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["PreferredMoves"] = new FieldDef { Offset = "0xC0", Type = FieldType.U64 },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(m, def, Module, 0x1000, "test");
+        using var session = new EditorSession(db);
+        var player = Assert.Single(db.GetAll(EntityKind.Player));
+        Assert.Equal(initial, db.Read(player, "PreferredMoves"));
+
+        ulong updated = (1UL << 63) | (1UL << 62) | (1UL << 7);
+        session.Set(player, "PreferredMoves", updated);
+        Assert.Empty(session.Save());
+        Assert.Equal(updated, db.Read(player, "PreferredMoves"));
+
+        // 4. EditRecipe JSON roundtrip preserves bit 63 without double precision loss.
+        var recipe = EditRecipe.FromSession(session, "TraitsTest");
+        var tmp = Path.Combine(Path.GetTempPath(), $"recipe-u64-{Guid.NewGuid():N}.json");
+        try
+        {
+            recipe.Save(tmp);
+            var loaded = EditRecipe.Load(tmp);
+            session.Set(player, "PreferredMoves", 0UL);
+            session.Save();
+            var (applied, skipped) = loaded.ApplyTo(session);
+            Assert.Equal(1, applied);
+            Assert.Equal(0, skipped);
+            Assert.Equal(updated, session.Read(player, "PreferredMoves"));
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+    }
+
+    [Fact]
+    public void Radar_profile_computes_8_axes_for_outfield_and_goalkeepers()
+    {
+        using var demo = new DemoDatabase();
+        using var session = new EditorSession(demo);
+        var outfield = session.GetAll(EntityKind.Player).First(p => Convert.ToInt32(session.Read(p, "Pos.GK")) < 10);
+        var keeper = session.GetAll(EntityKind.Player).First(p => Convert.ToInt32(session.Read(p, "Pos.GK")) >= 15);
+
+        var outRadar = PlayerScouting.ComputeRadar(session, outfield);
+        Assert.NotNull(outRadar);
+        Assert.False(outRadar!.IsGoalkeeper);
+        Assert.Equal(8, outRadar.Axes.Count);
+        Assert.Equal("Attacking", outRadar.Axes[0].Label);
+        Assert.All(outRadar.Axes, a => Assert.InRange(a.Value, 1, 20));
+
+        var gkRadar = PlayerScouting.ComputeRadar(session, keeper);
+        Assert.NotNull(gkRadar);
+        Assert.True(gkRadar!.IsGoalkeeper);
+        Assert.Equal(8, gkRadar.Axes.Count);
+        Assert.Equal("Shot Stop", gkRadar.Axes[0].Label);
+
+        // Comparing outfield vs GK with forceGoalkeeper aligns axis labels cleanly.
+        var aligned = PlayerScouting.ComputeRadar(session, keeper, forceGoalkeeper: false);
+        Assert.NotNull(aligned);
+        Assert.Equal(outRadar.Axes.Select(a => a.Label), aligned!.Axes.Select(a => a.Label));
+    }
 }

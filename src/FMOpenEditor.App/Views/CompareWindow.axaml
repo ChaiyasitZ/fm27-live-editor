@@ -57,6 +57,25 @@
           <CheckBox Grid.Column="1" Content="Show differences only" IsChecked="{Binding DifferencesOnly}" />
         </Grid>
 
+        <!-- Dual-player attribute radar polygon overlay -->
+        <Border DockPanel.Dock="Top" Classes="inset" Padding="12,8" Margin="0,0,0,10" IsVisible="{Binding HasRadar}">
+          <Grid ColumnDefinitions="*,Auto">
+            <c:RadarChartControl x:Name="CompareRadar" Axes="{Binding RadarA}" CompareAxes="{Binding RadarB}"
+                                 Height="210" HorizontalAlignment="Stretch" />
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8" Margin="14,0,6,0" Width="170">
+              <TextBlock Classes="eyebrow" Text="ATTRIBUTE PROFILE" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Ellipse Width="10" Height="10" Fill="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding NameA}" FontWeight="SemiBold" FontSize="12.5" TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Ellipse Width="10" Height="10" Fill="#10B981" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding NameB}" FontWeight="SemiBold" FontSize="12.5" TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+            </StackPanel>
+          </Grid>
+        </Border>
+
         <Rectangle DockPanel.Dock="Top" Height="1" Fill="{DynamicResource HairlineBrush}" Margin="0,0,0,6" />
         <ScrollViewer>
           <ItemsControl ItemsSource="{Binding Rows}">

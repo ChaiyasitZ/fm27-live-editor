@@ -19,6 +19,8 @@ public enum ValueKind
     Choice,
     /// <summary><see cref="int"/> id of another entity of <see cref="PropertyDef.RefKind"/>, or null for none.</summary>
     Reference,
+    /// <summary>64-bit unsigned bitmask (<see cref="ulong"/>), e.g. FM27 player traits / preferred moves.</summary>
+    BitMask64,
 }
 
 /// <summary>

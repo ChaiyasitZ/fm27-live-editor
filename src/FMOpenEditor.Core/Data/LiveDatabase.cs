@@ -782,6 +782,9 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
                 var ptr = value is int id && Find(refKind, id) is { } refEntity ? refEntity.Address : 0;
                 Put(addr, BitConverter.GetBytes((long)ptr));
                 break;
+            case FieldType.U64:
+                Put(addr, BitConverter.GetBytes(value is ulong u64 ? u64 : value is null ? 0UL : Convert.ToUInt64(value)));
+                break;
             case FieldType.Bool when !string.IsNullOrWhiteSpace(field.Mask):
             {
                 // One flag in a shared byte: change that bit and leave its neighbours alone.
@@ -1163,6 +1166,10 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
             case FieldType.EntityPtr:
                 var p = ReadCachedPointer(addr, hint);
                 return p != 0 && _snapshot.ByAddress.TryGetValue(p, out var e) ? e.Id : null;
+            case FieldType.U64:
+                Span<byte> u64Buf = stackalloc byte[8];
+                ReadSpan(addr, u64Buf, hint);
+                return BinaryPrimitives.ReadUInt64LittleEndian(u64Buf);
         }
 
         if (field.Type == FieldType.Bool && !string.IsNullOrWhiteSpace(field.Mask))

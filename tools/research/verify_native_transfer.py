@@ -233,7 +233,7 @@ def main() -> int:
     failures = 0
 
     # --- 1. Native Transfer Handler & ImmediateTransfer RVA ---
-    print("\n[1/3] Native Transfer handler resolution")
+    print("\n[1/5] Native Transfer handler resolution")
     handler_class = nt["handlerClass"]
     handler_slot = int(nt["handlerSlot"])
     call_pat = parse_pattern(nt["callPattern"])
@@ -268,8 +268,48 @@ def main() -> int:
                 print(f"      vtable=0x{vt_rva:X}, slot[{handler_slot}]=0x{slot_rva:X}, hit=+0x{hit:X}")
                 print(f"      ImmediateTransfer RVA = 0x{target_rva:X}  (prologue: {prologue})")
 
-    # --- 2. db::PERSON downcast vtable slots (as_player / as_human) ---
-    print("\n[2/3] db::PERSON downcast vtable slots (playerCastSlot / actorCastSlot)")
+    # --- 2. Native Player Actions (2-hop RTTI resolution) ---
+    print("\n[2/5] Native Player Actions (RemoveInjuries / RemoveUnhappiness / RemoveBans)")
+    native_actions = defn.get("nativeActions") or {}
+    if not native_actions:
+        print("  FAIL: definition JSON is missing 'nativeActions' section")
+        failures += 1
+    else:
+        for action_name, acfg in native_actions.items():
+            avts = pe.find_vtables(acfg["handlerClass"])
+            if 0 not in avts or not avts[0]:
+                print(f"  FAIL: {action_name}: RTTI vtable not found for {acfg['handlerClass']}")
+                failures += 1
+                continue
+            avt = avts[0][0]
+            aslot = int(acfg["handlerSlot"])
+            sfn_rva = pe.read_u64(avt + aslot * 8) - pe.image_base
+            sc1 = pe.read_bytes(sfn_rva, int(acfg["helperScanBytes"]))
+            h1 = match_pattern(sc1, parse_pattern(acfg["helperPattern"]))
+            op1 = int(acfg["helperOpcodeOffset"])
+            if h1 < 0 or sc1[h1 + op1] != 0xE8:
+                print(f"  FAIL: {action_name}: helperPattern did not match in vtable[{aslot}] (0x{sfn_rva:X})")
+                failures += 1
+                continue
+            rel1 = struct.unpack_from("<i", sc1, h1 + op1 + 1)[0]
+            helper_rva = sfn_rva + h1 + op1 + 5 + rel1
+            sc2 = pe.read_bytes(helper_rva, int(acfg["targetScanBytes"]))
+            h2 = match_pattern(sc2, parse_pattern(acfg["targetPattern"]))
+            op2 = int(acfg["targetOpcodeOffset"])
+            if h2 < 0 or sc2[h2 + op2] != 0xE8:
+                print(f"  FAIL: {action_name}: targetPattern did not match in helper (0x{helper_rva:X})")
+                failures += 1
+                continue
+            rel2 = struct.unpack_from("<i", sc2, h2 + op2 + 1)[0]
+            tgt_rva = helper_rva + h2 + op2 + 5 + rel2
+            if not pe.is_executable_rva(tgt_rva):
+                print(f"  FAIL: {action_name}: resolved target RVA 0x{tgt_rva:X} is not executable")
+                failures += 1
+                continue
+            print(f"  OK: {action_name:18s} s7=0x{sfn_rva:X} -> helper=0x{helper_rva:X} -> target=0x{tgt_rva:X}")
+
+    # --- 3. db::PERSON downcast vtable slots (as_player / as_human) ---
+    print("\n[3/5] db::PERSON downcast vtable slots (playerCastSlot / actorCastSlot)")
     player_slot_off = parse_hex_int(nt["playerCastSlot"])
     actor_slot_off = parse_hex_int(nt["actorCastSlot"])
 
@@ -317,8 +357,26 @@ def main() -> int:
             print(f"  FAIL: {human_class} downcast mismatch: as_human={h_desc} (expected {-human_voff:+#x}), as_player={p_desc} (expected null)")
             failures += 1
 
-    # --- 3. db::LOAN_CONTRACT vtable check ---
-    print("\n[3/3] db::LOAN_CONTRACT RTTI & date getter sanity check")
+    # --- 4. PreferredMoves (Player Traits) 64-bit bitmask getter check ---
+    print("\n[4/5] PreferredMoves (person + 0xC0) 64-bit bitmask getter check")
+    if 0 not in p_vts:
+        print(f"  FAIL: {player_class} vtable at voff=0 not found")
+        failures += 1
+    else:
+        p_vt0 = p_vts[0][0]
+        ppm_get_rva = pe.read_u64(p_vt0 + 0x4C0) - pe.image_base
+        ppm_code = pe.read_bytes(ppm_get_rva, 20)
+        # Expect: mov rax, [rcx+8]; movsxd rax, [rax+8]; mov rax, [rcx+rax+0xA0]; ret
+        expected_ppm = b"\x48\x8B\x41\x08\x48\x63\x40\x08\x48\x8B\x84\x01\xA0\x00\x00\x00\xC3"
+        if ppm_code.startswith(expected_ppm):
+            print(f"  OK: {player_class}(voff=0) slot[0x4C0] -> 0x{ppm_get_rva:X}")
+            print("      reads u64 [obj + vbtable[2] + 0xA0] == person + 0xC0 (PreferredMoves)")
+        else:
+            print(f"  FAIL: PreferredMoves getter mismatch at 0x{ppm_get_rva:X} ({ppm_code[:17].hex(' ')})")
+            failures += 1
+
+    # --- 5. db::LOAN_CONTRACT vtable check ---
+    print("\n[5/5] db::LOAN_CONTRACT RTTI & date getter sanity check")
     loan_vts = pe.find_vtables("db::LOAN_CONTRACT")
     if 0 not in loan_vts:
         print("  FAIL: db::LOAN_CONTRACT vtable (voff=0) not found")

@@ -33,6 +33,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly DispatcherTimer _watchTimer;
     private int _watchTickRunning;
     private bool _staleShown;
+    private long _lastAutoReloadMs;
     private string? _sessionStatePath;
     private SessionStateStore? _pendingSavedState;
     private bool _sessionStateSyncEnabled;
@@ -81,6 +82,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string? _graphicsStatus;
     [ObservableProperty] private bool _hasRestorableState;
     [ObservableProperty] private string? _restorableStatePrompt;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasAvailableUpdate))] private string? _availableUpdateText;
+    private string? _availableUpdateUrl;
+
+    public bool HasAvailableUpdate => !string.IsNullOrEmpty(AvailableUpdateText) && !string.IsNullOrEmpty(_availableUpdateUrl);
 
     private string? _edition;
 
@@ -118,6 +123,41 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             app.ActualThemeVariantChanged += (_, _) => IsNight = AppServices.IsNight;
 
         ShowHome();
+        StartBackgroundUpdateCheck();
+    }
+
+    private void StartBackgroundUpdateCheck()
+    {
+        if (!AppServices.Settings.CheckForUpdates) return;
+        // Skip network requests during headless UI tests.
+        if (Avalonia.Application.Current?.ApplicationLifetime is not Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)
+            return;
+        var current = AppVersion;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(2500).ConfigureAwait(false);
+            var update = await UpdateChecker.CheckLatestAsync(current).ConfigureAwait(false);
+            if (update is null) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                _availableUpdateUrl = update.ReleaseUrl;
+                AvailableUpdateText = $"Update v{update.LatestVersion}";
+            });
+        });
+    }
+
+    [RelayCommand]
+    private void OpenUpdate()
+    {
+        if (string.IsNullOrWhiteSpace(_availableUpdateUrl)) return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_availableUpdateUrl) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Warn("UpdateCheck", $"Could not open release page: {ex.Message}");
+        }
     }
 
     /// <summary>Flips between Day and Night from the top bar.</summary>
@@ -675,6 +715,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             if (isStale)
             {
+                if (AppServices.Settings.AutoReloadOnSaveChange && s.Database.IsLive)
+                {
+                    var now = Environment.TickCount64;
+                    if (now - _lastAutoReloadMs >= 4000)
+                    {
+                        _lastAutoReloadMs = now;
+                        await TryAutoReloadSaveAsync(s);
+                    }
+                    return;
+                }
                 if (!_staleShown)
                 {
                     _staleShown = true;
@@ -707,6 +757,45 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         finally
         {
             Interlocked.Exchange(ref _watchTickRunning, 0);
+        }
+    }
+
+    /// <summary>
+    /// Automatically refreshes a stale live session when FM27 reloads or switches saves. If FM27 is
+    /// currently sitting on its main menu (0 players), keeps waiting until a save is loaded.
+    /// </summary>
+    internal async Task<bool> TryAutoReloadSaveAsync(EditorSession session)
+    {
+        IsBusy = true;
+        try
+        {
+            await session.RefreshAsync();
+            if (session.GetAll(EntityKind.Player).Count == 0 && session.GetAll(EntityKind.Club).Count == 0)
+            {
+                if (!_staleShown)
+                {
+                    _staleShown = true;
+                    Status = "Game returned to menu — waiting for a save to load (auto-reload active)…";
+                }
+                return false;
+            }
+            if (session.Changes.Count > 0) session.Discard();
+            _staleShown = false;
+            foreach (var p in _pages.Values.OfType<BrowserViewModel>()) p.SearchCommand.Execute(null);
+            UpdatePending();
+            UpdateWatchBadge();
+            UpdateShortlistBadge();
+            Status = "Detected a reloaded save — refreshed game data automatically.";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Warn("AutoReload", ex.Message);
+            return false;
+        }
+        finally
+        {
+            IsBusy = false;
         }
     }
 

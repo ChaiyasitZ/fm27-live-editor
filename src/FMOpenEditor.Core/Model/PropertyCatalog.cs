@@ -243,6 +243,10 @@ public static class PropertyCatalog
         Money("Value", "Value", "Profile"),
         Ref("TrainedAtClub", "Trained at club", "Profile", EntityKind.Club),
         Ref("TrainedInNation", "Trained in nation", "Profile", EntityKind.Nation),
+        new PropertyDef(PlayerTraitsCatalog.PropertyKey, "Player traits (PPMs)", "Traits", ValueKind.BitMask64)
+        {
+            Description = "64-bit preferred moves bitmask (edited via the Traits tab).",
+        },
         Int("Looks.SkinTone", "Skin tone", "Looks", 1, 20),
         new PropertyDef("Looks.HairColour", "Hair colour", "Looks", ValueKind.Integer)
         {

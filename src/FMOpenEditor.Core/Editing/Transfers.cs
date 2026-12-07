@@ -28,6 +28,19 @@ public sealed record TransferRequest(Entity Player, Entity ToClub)
     public bool UseInGameEngine { get; init; }
 }
 
+/// <summary>What the user asked for when sending a player out on loan.</summary>
+public sealed record LoanRequest(Entity Player, Entity ToClub)
+{
+    /// <summary>When the loan ends; defaults to end of season (~1 year) when null.</summary>
+    public DateOnly? Expiry { get; init; }
+
+    /// <summary>Monthly playing fee in pounds.</summary>
+    public long MonthlyFee { get; init; }
+
+    /// <summary>Monthly unused fee in pounds.</summary>
+    public long UnusedFee { get; init; }
+}
+
 /// <summary>A future transfer the editor carries out itself when the game reaches its date.</summary>
 /// <param name="FromClubId">The player's club when it was scheduled; null for a free agent.</param>
 public sealed record ScheduledTransfer(TransferRequest Request, DateOnly Date, int? FromClubId);
@@ -77,11 +90,25 @@ public sealed class TransferService(EditorSession session)
     /// <summary>Whether players can be moved at all in this game version.</summary>
     public bool CanTransfer => session.CanEdit(EntityKind.Player, Club);
 
+    /// <summary>Whether staff members can be moved between clubs in this game version.</summary>
+    public bool CanTransferStaff => session.CanEdit(EntityKind.Staff, Club);
+
+    /// <summary>Whether <paramref name="entity"/> (player or staff) can be moved in this game version.</summary>
+    public bool CanTransferEntity(Entity entity) => entity.Kind switch
+    {
+        EntityKind.Player => CanTransfer,
+        EntityKind.Staff => CanTransferStaff,
+        _ => false,
+    };
+
     /// <summary>Whether the connected live game supports native engine transfers (generating Done Deal news &amp; career history).</summary>
     public bool CanUseInGameEngine => session.Database.CanExecuteNativeTransfer;
 
     /// <summary>Whether active loans can be terminated in this game version.</summary>
     public bool CanTerminateLoan => session.CanEdit(EntityKind.Player, "Loan.Club");
+
+    /// <summary>Whether a new loan deal can be created in this game version.</summary>
+    public bool CanCreateLoan => session.Database.CanAssignNewLoan && session.CanEdit(EntityKind.Player, "Loan.Club");
 
     /// <summary>Whether <paramref name="player"/> currently has an active loan contract.</summary>
     public bool IsOnLoan(Entity player) =>
@@ -140,6 +167,43 @@ public sealed class TransferService(EditorSession session)
         return changes;
     }
 
+    /// <summary>Why <paramref name="request"/> cannot send the player on loan right now, or null when it can.</summary>
+    public string? SendOnLoanProblem(LoanRequest request)
+    {
+        if (!CanCreateLoan) return "Creating new loan deals isn't supported for a live game save yet; you can edit or terminate existing loans.";
+        if (request.Player.Kind != EntityKind.Player) return "Only players can be sent out on loan.";
+        if (request.ToClub.Kind != EntityKind.Club) return "Pick a club to loan the player to.";
+        if (session.TryRead(request.Player, Club) is not int parentClubId)
+            return "Free agents cannot be sent on loan — sign them to a club first.";
+        if (parentClubId == request.ToClub.Id) return "A player cannot be loaned to their own parent club.";
+        if (session.TryRead(request.Player, "Loan.Club") is int)
+            return "This player is already out on loan. Terminate their current loan first.";
+        if (request.MonthlyFee < 0 || request.UnusedFee < 0) return "Loan fees cannot be negative.";
+        if (request.Expiry is { } end && end <= session.GameDate) return "The loan must end after today's game date.";
+        return null;
+    }
+
+    /// <summary>Stages (or immediately saves with AutoSave) a new loan deal for <paramref name="request"/>.</summary>
+    public int SendOnLoan(LoanRequest request)
+    {
+        if (SendOnLoanProblem(request) is { } problem) throw new InvalidOperationException(problem);
+        var p = request.Player;
+        var expiry = request.Expiry ?? new DateOnly(session.GameDate.Year + 1, 5, 31);
+        var changes = 0;
+        session.Set(p, "Loan.Club", request.ToClub.Id);
+        changes++;
+        if (Can(p, "Loan.Start")) { session.Set(p, "Loan.Start", session.GameDate); changes++; }
+        if (Can(p, "Loan.Expiry")) { session.Set(p, "Loan.Expiry", expiry); changes++; }
+        if (Can(p, "Loan.MonthlyFee")) { session.Set(p, "Loan.MonthlyFee", request.MonthlyFee); changes++; }
+        if (Can(p, "Loan.UnusedFee")) { session.Set(p, "Loan.UnusedFee", request.UnusedFee); changes++; }
+        if (Can(p, "Contract.LoanListed") && session.TryRead(p, "Contract.LoanListed") is true)
+        {
+            session.Set(p, "Contract.LoanListed", false);
+            changes++;
+        }
+        return changes;
+    }
+
     /// <summary>Whether the game's own future-transfer fields are available.</summary>
     public bool CanBookInGame =>
         session.CanEdit(EntityKind.Player, "Transfer.FutureClub") && session.CanEdit(EntityKind.Player, "Transfer.FutureDate");
@@ -147,14 +211,17 @@ public sealed class TransferService(EditorSession session)
     /// <summary>Why <paramref name="request"/> can't go ahead, or null when it can.</summary>
     public string? Problem(TransferRequest request)
     {
+        var isStaff = request.Player.Kind == EntityKind.Staff;
         var immediate = request.Date is null || request.Date <= session.GameDate;
         var nativeImmediate = request.UseInGameEngine && immediate;
-        if (!nativeImmediate && !CanTransfer) return "Moving players isn't supported for this game version yet.";
-        if (request.Player.Kind != EntityKind.Player) return "Only players can be transferred.";
+        if (request.Player.Kind is not (EntityKind.Player or EntityKind.Staff)) return "Only players or staff can be moved.";
+        if (isStaff && !CanTransferStaff) return "Moving staff isn't supported for this game version yet.";
+        if (!isStaff && !nativeImmediate && !CanTransfer) return "Moving players isn't supported for this game version yet.";
+        if (isStaff && request.UseInGameEngine) return "Official in-game engine transfer is only available for players.";
         if (request.ToClub.Kind != EntityKind.Club) return "Pick a club to move to.";
         if (session.TryRead(request.Player, Club) is int current && current == request.ToClub.Id)
-            return "They already play for that club.";
-        if (session.TryRead(request.Player, "Loan.Club") is int)
+            return isStaff ? "They already work for that club." : "They already play for that club.";
+        if (!isStaff && session.TryRead(request.Player, "Loan.Club") is int)
             return CanTerminateLoan
                 ? "Players out on loan must have their loan terminated before transferring."
                 : "Players out on loan can't be transferred yet. Wait until the loan ends.";

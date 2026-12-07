@@ -33,7 +33,7 @@ public abstract partial class PropertyEditorViewModel(EditorSession session, Ent
 
     public static PropertyEditorViewModel Create(EditorSession s, Entity e, PropertyDef d, Action<Entity>? open = null) => d switch
     {
-        { IsDerived: true } => new ReadOnlyEditorViewModel(s, e, d),
+        { IsDerived: true } or { Kind: ValueKind.BitMask64 } => new ReadOnlyEditorViewModel(s, e, d),
         { Kind: ValueKind.Integer or ValueKind.Money or ValueKind.Decimal } => new NumberEditorViewModel(s, e, d),
         { Kind: ValueKind.Boolean } => new BoolEditorViewModel(s, e, d),
         { Kind: ValueKind.Date } => new DateEditorViewModel(s, e, d),

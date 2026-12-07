@@ -50,6 +50,12 @@ public sealed class GameDefinition
     public NativeTransferDef? NativeTransfer { get; set; }
 
     /// <summary>
+    /// Data-driven definitions of single-player native game-engine actions (e.g. RemoveInjuries,
+    /// RemoveUnhappiness, RemoveBans) resolved via 2-hop RTTI + byte pattern.
+    /// </summary>
+    public Dictionary<string, NativeActionDef>? NativeActions { get; set; }
+
+    /// <summary>
     /// How the game prices a player's attributes into current ability, keyed by position property
     /// ("Pos.ST"). Optional; without it the editor falls back to a plain average.
     /// </summary>
@@ -191,7 +197,7 @@ public sealed class CollectionDef
 
 public enum FieldType
 {
-    U8, I8, U16, I16, I32, U32, I64, F32, F64, Bool,
+    U8, I8, U16, I16, I32, U32, I64, U64, F32, F64, Bool,
     /// <summary>FM native date: u16 day of year then u16 year (see <see cref="GameDefinition.DateDayBase"/>).</summary>
     FmDate,
     /// <summary>Pointer to a null-terminated UTF-16 string.</summary>
@@ -709,4 +715,27 @@ public sealed class NativeTransferDef
 
     /// <summary>Pointer hops from a <c>Team</c> record back to its owning <c>Club</c> for sanity verification (FM27: ["0x30"]).</summary>
     public List<string> TeamClubPath { get; set; } = ["0x30"];
+}
+
+/// <summary>
+/// Data-driven 2-hop RTTI description of a single-argument native engine action
+/// <c>void fn(db::ACTUAL_PLAYER*)</c>, located via an IGE action UI handler vtable slot -> helper -> target.
+/// </summary>
+public sealed class NativeActionDef
+{
+    public string HandlerClass { get; set; } = "";
+    public int HandlerSlot { get; set; } = 7;
+
+    /// <summary>Byte pattern inside <c>vtable[HandlerSlot]</c> locating the CALL into the action helper.</summary>
+    public string HelperPattern { get; set; } = "";
+    public int HelperOpcodeOffset { get; set; }
+    public int HelperScanBytes { get; set; } = 0x60;
+
+    /// <summary>Byte pattern inside the helper locating the CALL into the engine function <c>fn(playerObj)</c>.</summary>
+    public string TargetPattern { get; set; } = "";
+    public int TargetOpcodeOffset { get; set; }
+    public int TargetScanBytes { get; set; } = 0x240;
+
+    /// <summary>Byte offset inside <c>db::PERSON</c>'s vtable of <c>as_player()</c> (FM27: "0x678").</summary>
+    public string PlayerCastSlot { get; set; } = "0x678";
 }

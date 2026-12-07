@@ -53,6 +53,12 @@ public sealed class AppSettings
     /// <summary>Write edits straight to the game as they are made instead of staging them.</summary>
     public bool AutoSave { get; set; }
 
+    /// <summary>Automatically re-read game memory when FM27 reloads a save or switches saves.</summary>
+    public bool AutoReloadOnSaveChange { get; set; } = true;
+
+    /// <summary>Check GitHub Releases once on startup for newer versions.</summary>
+    public bool CheckForUpdates { get; set; } = true;
+
     /// <summary>Custom visible column keys per EntityKind name (missing or empty = built-in defaults).</summary>
     public Dictionary<string, List<string>> VisibleColumns { get; set; } = [];
 

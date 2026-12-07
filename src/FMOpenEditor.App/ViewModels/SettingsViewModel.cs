@@ -33,6 +33,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _showPictures;
     [ObservableProperty] private bool _reduceMotion;
     [ObservableProperty] private bool _autoAbility;
+    [ObservableProperty] private bool _autoReloadOnSaveChange;
+    [ObservableProperty] private bool _checkForUpdates;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasCustomFolder))] private string? _graphicsFolder;
     [ObservableProperty] private string _folderSummary = "";
     [ObservableProperty] private string _librarySummary = "";
@@ -74,6 +76,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         _showPictures = _settings.ShowPictures;
         _reduceMotion = _settings.ReduceMotion;
         _autoAbility = _settings.AutoAbility;
+        _autoReloadOnSaveChange = _settings.AutoReloadOnSaveChange;
+        _checkForUpdates = _settings.CheckForUpdates;
         _graphicsFolder = _settings.GraphicsFolder;
         ImageService.Instance.Changed += Describe;
         Describe();
@@ -110,6 +114,18 @@ public sealed partial class SettingsViewModel : ObservableObject
         _settings.AutoAbility = value;
         _settings.Save();
         _autoAbilityChanged?.Invoke(value);
+    }
+
+    partial void OnAutoReloadOnSaveChangeChanged(bool value)
+    {
+        _settings.AutoReloadOnSaveChange = value;
+        _settings.Save();
+    }
+
+    partial void OnCheckForUpdatesChanged(bool value)
+    {
+        _settings.CheckForUpdates = value;
+        _settings.Save();
     }
 
     partial void OnGraphicsFolderChanged(string? value)

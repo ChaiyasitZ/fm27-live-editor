@@ -36,13 +36,24 @@ public sealed class RelationIndex
 }
 
 /// <summary>One "who points here" list shown as a tab in the editor, e.g. a club's players.</summary>
-public sealed record RelationSpec(string Title, EntityKind Kind, string Key, string? SortKey, string[] DetailKeys)
+public sealed record RelationSpec(
+    string Title,
+    EntityKind Kind,
+    string Key,
+    string? SortKey,
+    string[] DetailKeys,
+    Func<EditorSession, Entity, bool>? Filter = null,
+    string? RequiredSupportKey = null)
 {
     public static IReadOnlyList<RelationSpec> For(EntityKind kind) => kind switch
     {
         EntityKind.Club =>
         [
             new("Players", EntityKind.Player, "Contract.Club", "CurrentAbility", ["Age", "Nation", "CurrentAbility"]),
+            new("Loaned In", EntityKind.Player, "Loan.Club", "CurrentAbility", ["Age", "Contract.Club", "Loan.Expiry", "CurrentAbility"]),
+            new("Out on Loan", EntityKind.Player, "Contract.Club", "CurrentAbility", ["Age", "Loan.Club", "Loan.Expiry", "CurrentAbility"],
+                Filter: (s, e) => s.TryRead(e, "Loan.Club") is int,
+                RequiredSupportKey: "Loan.Club"),
             new("Staff", EntityKind.Staff, "Contract.Club", "CurrentAbility", ["Role", "Age", "Nation"]),
         ],
         EntityKind.Competition =>
@@ -120,9 +131,20 @@ public sealed partial class RelatedListViewModel : EditorTabViewModel
     public bool IsEmpty => Items.Count == 0;
     public bool ShowFilterBox => (_allItems ??= Build()).Count > 0 || !string.IsNullOrEmpty(FilterText);
     public string Summary => !string.IsNullOrWhiteSpace(FilterText)
-        ? $"{Items.Count:N0} of {(_allItems ??= Build()).Count:N0} {Name.ToLowerInvariant()}"
-        : Items.Count == 1 ? $"1 {Singular}" : $"{Items.Count:N0} {Name.ToLowerInvariant()}";
-    private string Singular => Name.TrimEnd('s').ToLowerInvariant();
+        ? $"{Items.Count:N0} of {(_allItems ??= Build()).Count:N0} {PluralLabel}"
+        : Items.Count == 1 ? $"1 {Singular}" : $"{Items.Count:N0} {PluralLabel}";
+    private string PluralLabel => Name switch
+    {
+        "Loaned In" => "players loaned in",
+        "Out on Loan" => "players out on loan",
+        _ => Name.ToLowerInvariant(),
+    };
+    private string Singular => Name switch
+    {
+        "Loaned In" => "player loaned in",
+        "Out on Loan" => "player out on loan",
+        _ => Name.TrimEnd('s').ToLowerInvariant(),
+    };
 
     partial void OnFilterTextChanged(string? value)
     {
@@ -155,13 +177,15 @@ public sealed partial class RelatedListViewModel : EditorTabViewModel
 
     private List<RelatedItem> Build()
     {
-        var found = _index.Find(_spec.Kind, _spec.Key, _targetId).ToList();
+        var found = _index.Find(_spec.Kind, _spec.Key, _targetId);
+        if (_spec.Filter is { } filter) found = found.Where(e => filter(_session, e));
+        var list = found.ToList();
         var sortable = _spec.SortKey is { } k && _session.IsSupported(_spec.Kind, k);
         var details = _spec.DetailKeys
             .Where(d => d != _spec.SortKey && _session.IsSupported(_spec.Kind, d) && d != _spec.Key)
             .ToList();
 
-        var rows = found.Select(e =>
+        var rows = list.Select(e =>
         {
             var name = _session.TryRead(e, PropertyCatalog.DisplayName) as string ?? e.ToString();
             var detail = string.Join("  ·  ", details.Select(d => Detail(e, d)).Where(s => s.Length > 0 && s != "—"));

@@ -148,15 +148,21 @@
     <!-- Tabs: a group of fields… -->
     <DataTemplate DataType="vm:PropertyGroupViewModel">
       <ScrollViewer>
-        <Panel Margin="8,8,12,8">
-          <!-- Attribute groups sit two to a row; other groups one per row. -->
-          <ItemsControl ItemsSource="{Binding Editors}" IsVisible="{Binding IsAttributeGrid}">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate><WrapPanel ItemWidth="222" /></ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-          </ItemsControl>
-          <ItemsControl ItemsSource="{Binding Editors}" IsVisible="{Binding !IsAttributeGrid}" />
-        </Panel>
+        <StackPanel Margin="8,8,12,8" Spacing="10">
+          <!-- Compact 8-axis attribute radar on a player's Profile tab -->
+          <Border Classes="inset" Padding="10,6" IsVisible="{Binding HasRadar}">
+            <c:RadarChartControl x:Name="ProfileRadar" Axes="{Binding RadarAxes}" Height="215" HorizontalAlignment="Stretch" />
+          </Border>
+          <Panel>
+            <!-- Attribute groups sit two to a row; other groups one per row. -->
+            <ItemsControl ItemsSource="{Binding Editors}" IsVisible="{Binding IsAttributeGrid}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><WrapPanel ItemWidth="222" /></ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+            </ItemsControl>
+            <ItemsControl ItemsSource="{Binding Editors}" IsVisible="{Binding !IsAttributeGrid}" />
+          </Panel>
+        </StackPanel>
       </ScrollViewer>
     </DataTemplate>
 
@@ -197,6 +203,54 @@
             </DataTemplate>
           </ListBox.ItemTemplate>
         </ListBox>
+      </DockPanel>
+    </DataTemplate>
+
+    <!-- Player Traits (Preferred Moves) tab -->
+    <DataTemplate DataType="vm:PlayerTraitsTabViewModel">
+      <DockPanel Margin="8,8,12,8">
+        <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBox x:Name="TraitsSearchBox" Classes="search" Watermark="Search 61 FM27 player traits…"
+                     Text="{Binding SearchText, Delay=60}">
+              <TextBox.InnerLeftContent>
+                <c:Icon Kind="search" Size="14" Margin="12,0,-4,0" VerticalAlignment="Center" TextElement.Foreground="{DynamicResource MutedBrush}" />
+              </TextBox.InnerLeftContent>
+            </TextBox>
+            <Button Grid.Column="1" Classes="ghost" Content="Clear all" Margin="8,0,0,0"
+                    Command="{Binding ClearAllCommand}" IsVisible="{Binding IsEditable}" IsEnabled="{Binding HasActiveTraits}" />
+          </Grid>
+          <WrapPanel ItemSpacing="14" LineSpacing="4">
+            <TextBlock Text="{Binding SummaryText}" Classes="muted" FontSize="12" VerticalAlignment="Center" />
+            <CheckBox Content="Active only" IsChecked="{Binding ShowActiveOnly}" FontSize="12" />
+            <CheckBox Content="Auto-clear conflicting traits" IsChecked="{Binding AutoClearConflicts}" IsVisible="{Binding IsEditable}" FontSize="12" />
+          </WrapPanel>
+        </StackPanel>
+        <ScrollViewer>
+          <ItemsControl ItemsSource="{Binding VisibleGroups}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="vm:TraitCategoryGroupViewModel">
+                <StackPanel Spacing="6" Margin="0,0,0,14">
+                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource AccentBrush}" />
+                  <ItemsControl ItemsSource="{Binding Items}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate><WrapPanel ItemWidth="265" /></ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate DataType="vm:TraitItemViewModel">
+                        <CheckBox IsChecked="{Binding IsChecked}" IsEnabled="{Binding IsEditable}"
+                                  ToolTip.Tip="{Binding ConflictTooltip}" Margin="0,1,8,1">
+                          <TextBlock Text="{Binding Name}" TextWrapping="Wrap" FontSize="12.5"
+                                     Classes.pending="{Binding IsPending}" />
+                        </CheckBox>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
       </DockPanel>
     </DataTemplate>
 
@@ -293,6 +347,65 @@
             <TextBlock Text="Terminate loan" FontSize="12" />
           </StackPanel>
         </Button>
+        <!-- Player status badges & one-click native engine quick fixes -->
+        <Border x:Name="InjuredBadge" Classes="pill" Padding="8,3" VerticalAlignment="Center" IsVisible="{Binding IsInjuredStatus}">
+          <TextBlock Text="INJ" FontSize="11.5" FontWeight="Bold" Foreground="{DynamicResource ErrorBrush}" />
+        </Border>
+        <Button x:Name="HealInjuryButton" Padding="9,3" IsVisible="{Binding CanHealInjury}"
+                Command="{Binding HealInjuryCommand}"
+                ToolTip.Tip="Remove all active injuries via the game engine and restore fitness">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="sparkle" Size="12" />
+            <TextBlock Text="Heal injury" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Border x:Name="BannedBadge" Classes="pill" Padding="8,3" VerticalAlignment="Center" IsVisible="{Binding IsBannedStatus}">
+          <TextBlock Text="SUS" FontSize="11.5" FontWeight="Bold" Foreground="{DynamicResource PendingBrush}" />
+        </Border>
+        <Button x:Name="ClearBanButton" Padding="9,3" IsVisible="{Binding CanClearBan}"
+                Command="{Binding ClearBanCommand}"
+                ToolTip.Tip="Remove all active competition bans via the game engine">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="check" Size="12" />
+            <TextBlock Text="Clear ban" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Border x:Name="UnhappyBadge" Classes="pill" Padding="8,3" VerticalAlignment="Center" IsVisible="{Binding HasUnhappinessStatus}">
+          <TextBlock Text="{Binding UnhappinessBadge}" FontSize="11.5" FontWeight="Bold" Foreground="{DynamicResource PendingBrush}" />
+        </Border>
+        <Button x:Name="ClearUnhappinessButton" Padding="9,3" IsVisible="{Binding CanClearUnhappiness}"
+                Command="{Binding ClearUnhappinessCommand}"
+                ToolTip.Tip="Remove active unhappiness / promises via the game engine and boost morale">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="bolt" Size="12" />
+            <TextBlock Text="Clear unhappiness" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <!-- Club squad-wide native quick actions -->
+        <Button x:Name="HealSquadButton" Padding="9,3" IsVisible="{Binding CanHealSquad}"
+                Command="{Binding HealInjuryCommand}"
+                ToolTip.Tip="Remove active injuries across this club's squad via the game engine">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="sparkle" Size="12" />
+            <TextBlock Text="Heal squad" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Button x:Name="ClearSquadUnhappinessButton" Padding="9,3" IsVisible="{Binding CanClearSquadUnhappiness}"
+                Command="{Binding ClearUnhappinessCommand}"
+                ToolTip.Tip="Clear active unhappiness across this club's squad via the game engine">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="bolt" Size="12" />
+            <TextBlock Text="Clear squad unhappiness" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Button x:Name="ClearSquadBansButton" Padding="9,3" IsVisible="{Binding CanClearSquadBans}"
+                Command="{Binding ClearBanCommand}"
+                ToolTip.Tip="Remove active bans across this club's squad via the game engine">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <c:Icon Kind="check" Size="12" />
+            <TextBlock Text="Clear squad bans" FontSize="12" />
+          </StackPanel>
+        </Button>
         <Button x:Name="CopyIdButton" Classes="ghost" Padding="8,3" Click="OnCopyId"
                 ToolTip.Tip="Copy Unique ID to clipboard">
           <StackPanel Orientation="Horizontal" Spacing="5">
@@ -331,6 +444,22 @@
             <c:Icon Kind="up" Size="12" />
             <TextBlock Text="Only up" FontSize="12" />
           </StackPanel>
+        </Button>
+      </WrapPanel>
+      <!-- Home-grown & second nationality summary strip (players) -->
+      <WrapPanel Margin="18,0,18,8" ItemSpacing="8" LineSpacing="4" IsVisible="{Binding IsPlayer}">
+        <Border Classes="pill" Padding="10,3" VerticalAlignment="Center" IsVisible="{Binding HasHomeGrownSummary}">
+          <TextBlock x:Name="HomeGrownSummaryText" Text="{Binding HomeGrownSummary}" FontSize="11.5" Classes="muted" />
+        </Border>
+        <Button x:Name="SetTrainedAtClubButton" Classes="ghost" Padding="8,2" FontSize="11.5"
+                IsVisible="{Binding CanSetTrainedAtCurrentClub}" Command="{Binding SetTrainedAtCurrentClubCommand}"
+                ToolTip.Tip="Mark this player as home-grown (trained at their current club &amp; nation)">
+          <TextBlock Text="+ Trained at club" />
+        </Button>
+        <Button x:Name="SetTrainedInNationButton" Classes="ghost" Padding="8,2" FontSize="11.5"
+                IsVisible="{Binding CanSetTrainedInClubNation}" Command="{Binding SetTrainedInClubNationCommand}"
+                ToolTip.Tip="Mark this player as trained in their club's nation">
+          <TextBlock Text="+ Trained in nation" />
         </Button>
       </WrapPanel>
       </StackPanel>

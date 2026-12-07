@@ -15,6 +15,7 @@ public sealed partial class LiveDatabase
     private nint _selectionVtable;
     private nint _contractVtable;
     private nint _nativeTransferFn;
+    private readonly Dictionary<NativePlayerAction, nint> _nativeActionFns = [];
 
     private static nint Off(string text) => (nint)GameDefinition.ParseOffset(text);
 
@@ -233,6 +234,7 @@ public sealed partial class LiveDatabase
         _selectionVtable = _def.Selections is { } s && byName.TryGetValue(s.Class, out var sc) ? Primary(sc) : 0;
         _contractVtable = _def.ContractPool is { } c && byName.TryGetValue(c.Class, out var cc) ? Primary(cc) : 0;
         _nativeTransferFn = ResolveNativeTransferFunction(byName);
+        ResolveNativeActionFunctions(byName);
     }
 
     // ---- native in-game engine transfer (with Done Deal news, social reactions & career history) ----
@@ -452,6 +454,193 @@ public sealed partial class LiveDatabase
             Selections = s.Selections,
         };
     }
+
+    // ---- native in-game single-player & squad-wide actions (remove injuries, unhappiness, bans) ----
+
+    internal const uint NativeActionSuccessCode = 100;
+    private static readonly TimeSpan NativeActionTimeout = TimeSpan.FromSeconds(5);
+
+    internal nint NativeActionFunction(NativePlayerAction action) => _nativeActionFns.GetValueOrDefault(action);
+
+    private void ResolveNativeActionFunctions(IReadOnlyDictionary<string, RttiClass> byName)
+    {
+        _nativeActionFns.Clear();
+        if (_def.NativeActions is not { Count: > 0 } actions) return;
+        foreach (var (name, cfg) in actions)
+        {
+            if (!Enum.TryParse<NativePlayerAction>(name, ignoreCase: true, out var action)) continue;
+            if (string.IsNullOrWhiteSpace(cfg.HandlerClass)
+                || string.IsNullOrWhiteSpace(cfg.HelperPattern)
+                || string.IsNullOrWhiteSpace(cfg.TargetPattern))
+                continue;
+            if (!byName.TryGetValue(cfg.HandlerClass, out var handlerClass)) continue;
+            var vt = handlerClass.Vtables.FirstOrDefault(v => v.ObjectOffset == 0)?.Address ?? 0;
+            if (vt == 0) continue;
+            var fn = ResolveNativeActionFromVtable(_memory, _moduleBase, _moduleSize, vt, cfg);
+            if (fn != 0) _nativeActionFns[action] = fn;
+        }
+    }
+
+    internal static nint ResolveNativeActionFromVtable(
+        IMemoryAccess memory, nint moduleBase, long moduleSize, nint handlerVtable, NativeActionDef cfg)
+    {
+        if (handlerVtable == 0 || cfg.HandlerSlot < 0 || cfg.HelperScanBytes <= 0 || cfg.TargetScanBytes <= 0) return 0;
+        var moduleEnd = moduleBase + (nint)moduleSize;
+        var buf8 = new byte[8];
+        if (!memory.Read(handlerVtable + (nint)(cfg.HandlerSlot * 8), buf8)) return 0;
+        var slotFn = (nint)BinaryPrimitives.ReadInt64LittleEndian(buf8);
+        if (slotFn < moduleBase || slotFn >= moduleEnd) return 0;
+
+        var helperFn = ResolveCallTarget(memory, moduleBase, moduleEnd, slotFn, cfg.HelperScanBytes, cfg.HelperPattern, cfg.HelperOpcodeOffset);
+        if (helperFn == 0) return 0;
+        return ResolveCallTarget(memory, moduleBase, moduleEnd, helperFn, cfg.TargetScanBytes, cfg.TargetPattern, cfg.TargetOpcodeOffset);
+    }
+
+    private static nint ResolveCallTarget(
+        IMemoryAccess memory, nint moduleBase, nint moduleEnd, nint fnStart, int scanBytes, string pattern, int opcodeOffset)
+    {
+        var code = new byte[scanBytes];
+        if (!memory.Read(fnStart, code)) return 0;
+        var sig = SignatureScanner.Parse(pattern);
+        var hit = SignatureScanner.IndexOf(code, sig);
+        if (hit < 0) return 0;
+        var callAt = hit + opcodeOffset;
+        if (callAt < 0 || callAt + 5 > code.Length || code[callAt] != 0xE8) return 0;
+        var disp = BinaryPrimitives.ReadInt32LittleEndian(code.AsSpan(callAt + 1, 4));
+        var target = fnStart + callAt + 5 + disp;
+        return target >= moduleBase && target < moduleEnd ? target : 0;
+    }
+
+    /// <summary>
+    /// Builds the 32-byte parameter block passed in <c>RCX</c> to <see cref="BuildNativePlayerActionStub"/>:
+    /// <c>+0x00 playerPerson, +0x08 actionFn, +0x10 playerCastSlot, +0x14 resultCode</c>.
+    /// </summary>
+    internal static byte[] BuildNativePlayerActionParams(nint playerPerson, nint actionFn, int playerCastSlot)
+    {
+        var block = new byte[0x20];
+        BinaryPrimitives.WriteInt64LittleEndian(block.AsSpan(0x00), playerPerson);
+        BinaryPrimitives.WriteInt64LittleEndian(block.AsSpan(0x08), actionFn);
+        BinaryPrimitives.WriteInt32LittleEndian(block.AsSpan(0x10), playerCastSlot);
+        BinaryPrimitives.WriteInt32LittleEndian(block.AsSpan(0x14), 0);
+        return block;
+    }
+
+    /// <summary>
+    /// Builds a 52-byte Windows x64 trampoline stub (16-byte stack aligned) that calls
+    /// <c>playerPerson-&gt;as_player()</c> via <c>vtable[playerCastSlot]</c> and invokes
+    /// <c>actionFn(playerObj)</c>.
+    /// </summary>
+    internal static byte[] BuildNativePlayerActionStub() =>
+    [
+        // Prologue: push rbx (aligns RSP to 0 mod 16); sub rsp, 0x20 (32-byte shadow space)
+        0x53,
+        0x48, 0x83, 0xEC, 0x20,
+        0x48, 0x89, 0xCB,                         // mov rbx, rcx (param block)
+
+        // 1. rax = playerPerson->vtable[playerCastSlot](playerPerson)
+        0x48, 0x8B, 0x0B,                         // mov rcx, [rbx+0x00]
+        0x48, 0x8B, 0x01,                         // mov rax, [rcx]
+        0x8B, 0x53, 0x10,                         // mov edx, [rbx+0x10]
+        0xFF, 0x14, 0x10,                         // call qword ptr [rax+rdx]
+        0x48, 0x85, 0xC0,                         // test rax, rax
+        0x75, 0x07,                               // jnz +7 (-> 0x20)
+        0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax, 1 (player cast null)
+        0xEB, 0x0B,                               // jmp +0x0B (-> 0x2B done)
+
+        // 2. Call actionFn(rcx = playerObj)
+        0x48, 0x89, 0xC1,                         // mov rcx, rax
+        0xFF, 0x53, 0x08,                         // call qword ptr [rbx+0x08]
+        0xB8, 0x64, 0x00, 0x00, 0x00,             // mov eax, 100 (success)
+
+        // done (0x2B): record resultCode, restore stack & rbx, return eax
+        0x89, 0x43, 0x14,                         // mov [rbx+0x14], eax
+        0x48, 0x83, 0xC4, 0x20,                   // add rsp, 0x20
+        0x5B,                                     // pop rbx
+        0xC3,                                     // ret
+    ];
+
+    public bool CanExecuteNativeAction(NativePlayerAction action) =>
+        !IsReadOnly
+        && !IsStale
+        && _nativeActionFns.GetValueOrDefault(action) != 0
+        && _memory is IRemoteCodeExecutor { CanExecuteRemoteCode: true };
+
+    public string? NativeActionProblem(Entity target, NativePlayerAction action)
+    {
+        if (IsReadOnly) return ReadOnlyReason ?? "This save is opened in read-only mode.";
+        if (CheckStale()) return new StaleDataException().Message;
+        if (_nativeActionFns.GetValueOrDefault(action) == 0)
+            return $"Native in-game '{action}' isn't available for this game build.";
+        if (_memory is not IRemoteCodeExecutor { CanExecuteRemoteCode: true })
+            return "The editor doesn't have permission to run native in-game actions on this process.";
+        if (target.Kind is not (EntityKind.Player or EntityKind.Club))
+            return "Native actions apply to a player or a club squad.";
+        if (!IsEntityIdentityValid(target)) return new StaleEntityException(target).Message;
+        return null;
+    }
+
+    public int ExecuteNativeAction(Entity target, NativePlayerAction action)
+    {
+        if (NativeActionProblem(target, action) is { } problem)
+            throw new InvalidOperationException(problem);
+
+        var actionFn = _nativeActionFns[action];
+        var castSlotStr = _def.NativeActions?.TryGetValue(action.ToString(), out var cfg) == true
+            ? cfg.PlayerCastSlot
+            : _def.NativeTransfer?.PlayerCastSlot ?? "0x678";
+        var playerCastSlot = (int)Off(castSlotStr);
+        var executor = (IRemoteCodeExecutor)_memory;
+        var stub = BuildNativePlayerActionStub();
+
+        var targets = target.Kind == EntityKind.Player
+            ? new[] { target }
+            : GetClubPlayers(target).Where(IsEntityIdentityValid).ToArray();
+
+        var affected = 0;
+        foreach (var player in targets)
+        {
+            if (target.Kind == EntityKind.Club && !PlayerNeedsAction(player, action))
+                continue;
+            ExecuteSinglePlayerNativeAction(executor, stub, player.Address, actionFn, playerCastSlot, action);
+            affected++;
+        }
+        if (affected > 0) NotifyMemoryWritten();
+        return affected;
+    }
+
+    private bool PlayerNeedsAction(Entity player, NativePlayerAction action)
+    {
+        try
+        {
+            return action switch
+            {
+                NativePlayerAction.RemoveInjuries => !Supports(EntityKind.Player, "IsInjured") || Read(player, "IsInjured") is true,
+                NativePlayerAction.RemoveBans => !Supports(EntityKind.Player, "IsBanned") || Read(player, "IsBanned") is true,
+                NativePlayerAction.RemoveUnhappiness => true,
+                _ => true,
+            };
+        }
+        catch { return true; }
+    }
+
+    private static void ExecuteSinglePlayerNativeAction(
+        IRemoteCodeExecutor executor, byte[] stub, nint playerPerson, nint actionFn, int playerCastSlot, NativePlayerAction action)
+    {
+        var paramBlock = BuildNativePlayerActionParams(playerPerson, actionFn, playerCastSlot);
+        var result = executor.ExecuteRemoteStub(paramBlock, stub, NativeActionTimeout);
+        if (!result.Completed)
+            throw new InvalidOperationException(result.Error ?? $"Football Manager did not finish '{action}' in time.");
+        var code = result.OutputParamBlock.Length >= 0x18
+            ? BinaryPrimitives.ReadInt32LittleEndian(result.OutputParamBlock.AsSpan(0x14, 4))
+            : (int)result.ExitCode;
+        if (code == 1)
+            throw new InvalidOperationException("The game could not resolve the player record. Try pressing Refresh first.");
+        if (code != NativeActionSuccessCode)
+            throw new InvalidOperationException($"The game engine returned an unexpected status ({code}) for '{action}'.");
+    }
+
+    /// <summary>For unit tests on fake memory: installs a resolved native player action function address.</summary>
+    internal void UseNativeActionFunction(NativePlayerAction action, nint fn) => _nativeActionFns[action] = fn;
 
     public string? WriteProblem(Entity entity, string key, object? value)
     {

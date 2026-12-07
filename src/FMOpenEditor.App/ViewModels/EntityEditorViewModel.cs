@@ -1,17 +1,20 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using FMOpenEditor.Core.Data;
 using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Model;
 using FMOpenEditor.Core.Search;
 
 namespace FMOpenEditor.App.ViewModels;
 
-public sealed class PropertyGroupViewModel : EditorTabViewModel
+public sealed partial class PropertyGroupViewModel : EditorTabViewModel
 {
     private readonly Func<PropertyDef, PropertyEditorViewModel> _create;
     private readonly Dictionary<string, PropertyEditorViewModel> _byKey = [];
     private IReadOnlyList<PropertyEditorViewModel>? _editors;
+
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasRadar))] private IReadOnlyList<RadarAxis>? _radarAxes;
 
     public PropertyGroupViewModel(string name, bool isAttributeGrid, IReadOnlyList<PropertyDef> definitions,
         Func<PropertyDef, PropertyEditorViewModel> create) : base(name)
@@ -33,6 +36,7 @@ public sealed class PropertyGroupViewModel : EditorTabViewModel
     public IReadOnlyList<PropertyEditorViewModel> Editors => _editors ??= Definitions.Select(GetOrCreateEditor).ToList();
     public bool IsLoaded => _editors is not null;
     public bool IsAttributeGrid { get; }
+    public bool HasRadar => RadarAxes is { Count: >= 3 };
 
     public void ReloadLoaded()
     {
@@ -51,7 +55,10 @@ public sealed partial class EntityEditorViewModel : ObservableObject
     /// <summary>The field groups (Profile, Technical, …).</summary>
     public IReadOnlyList<PropertyGroupViewModel> Groups { get; }
 
-    /// <summary>Every tab: the field groups, then who points here (a club's players, a nation's clubs).</summary>
+    /// <summary>Dedicated Player Traits (Preferred Moves) tab when supported.</summary>
+    public PlayerTraitsTabViewModel? TraitsTab { get; }
+
+    /// <summary>Every tab: the field groups, Traits (for players), then who points here (a club's players, a nation's clubs).</summary>
     public IReadOnlyList<EditorTabViewModel> Tabs { get; }
 
     [ObservableProperty] private string _title = "";
@@ -59,8 +66,14 @@ public sealed partial class EntityEditorViewModel : ObservableObject
     [ObservableProperty] private string? _watchState;
     [ObservableProperty] private string? _abilityBadge;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsOnLoan), nameof(CanTerminateLoan))] private string? _loanBadge;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(CanHealInjury))] private bool _isInjuredStatus;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(CanClearBan))] private bool _isBannedStatus;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasUnhappinessStatus), nameof(CanClearUnhappiness))] private string? _unhappinessBadge;
     [ObservableProperty] private string? _positionRatingsText;
     [ObservableProperty] private string? _positionRatingsTooltip;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasHomeGrownSummary))] private string? _homeGrownSummary;
+    [ObservableProperty] private bool _canSetTrainedAtCurrentClub;
+    [ObservableProperty] private bool _canSetTrainedInClubNation;
     [ObservableProperty] private EditorTabViewModel? _selectedGroup;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsFieldSearchActive), nameof(FieldSearchSummary), nameof(HasNoFieldMatches))]
     private string? _fieldSearchText;
@@ -82,6 +95,15 @@ public sealed partial class EntityEditorViewModel : ObservableObject
     public bool CanFindSimilar => IsPlayer && _findSimilar is not null;
     public bool IsOnLoan => _session.Transfers.IsOnLoan(Entity);
     public bool CanTerminateLoan => IsOnLoan && _session.Transfers.CanTerminateLoan;
+    public bool IsClub => Entity.Kind == EntityKind.Club;
+    public bool HasUnhappinessStatus => !string.IsNullOrEmpty(UnhappinessBadge);
+    public bool CanHealInjury => IsPlayer && IsInjuredStatus && _session.CanRunQuickAction(Entity, NativePlayerAction.RemoveInjuries);
+    public bool CanClearBan => IsPlayer && IsBannedStatus && _session.CanRunQuickAction(Entity, NativePlayerAction.RemoveBans);
+    public bool CanClearUnhappiness => IsPlayer && HasUnhappinessStatus && _session.CanRunQuickAction(Entity, NativePlayerAction.RemoveUnhappiness);
+    public bool CanHealSquad => IsClub && _session.CanRunQuickAction(Entity, NativePlayerAction.RemoveInjuries);
+    public bool CanClearSquadUnhappiness => IsClub && _session.CanRunQuickAction(Entity, NativePlayerAction.RemoveUnhappiness);
+    public bool CanClearSquadBans => IsClub && _session.CanRunQuickAction(Entity, NativePlayerAction.RemoveBans);
+    public bool HasHomeGrownSummary => !string.IsNullOrEmpty(HomeGrownSummary);
     public string IdBadge => $"ID {Entity.Id}";
 
     public int UnsupportedCount { get; }
@@ -112,7 +134,7 @@ public sealed partial class EntityEditorViewModel : ObservableObject
         UnsupportedCount = all.Count - supported.Count;
 
         Groups = supported
-            .Where(p => p.Key != PropertyCatalog.DisplayName)
+            .Where(p => p.Key != PropertyCatalog.DisplayName && p.Key != PlayerTraitsCatalog.PropertyKey)
             // A bonus the contract lacks or a human-manager-only field on an AI entity is hidden when it reads as null.
             .Where(p => (!p.HideWhenNull && p.Category != "Bonuses") || session.TryRead(entity, p.Key) is not null)
             .GroupBy(p => p.Category)
@@ -124,18 +146,24 @@ public sealed partial class EntityEditorViewModel : ObservableObject
                     p => PropertyEditorViewModel.Create(session, entity, p, open));
             })
             .ToList();
+        if (entity.Kind == EntityKind.Player && session.IsSupported(EntityKind.Player, PlayerTraitsCatalog.PropertyKey))
+            TraitsTab = new PlayerTraitsTabViewModel(session, entity, status);
         var related = relations is null || open is null
             ? []
             : RelationSpec.For(entity.Kind)
-                .Where(r => session.IsSupported(r.Kind, r.Key))
+                .Where(r => session.IsSupported(r.Kind, r.Key)
+                    && (r.RequiredSupportKey is null || session.IsSupported(r.Kind, r.RequiredSupportKey)))
                 .Select(r => (EditorTabViewModel)new RelatedListViewModel(session, relations, r, entity.Id, open));
-        Tabs = [.. Groups, .. related];
+        var tabs = new List<EditorTabViewModel>(Groups);
+        if (TraitsTab is not null) tabs.Add(TraitsTab);
+        tabs.AddRange(related);
+        Tabs = tabs;
         SelectedGroup = Tabs.FirstOrDefault();
         RefreshHeader();
     }
 
-    /// <summary>Shows the Transfer button: players, when this game version can move them.</summary>
-    public bool CanTransfer => _transfer is not null && Entity.Kind == EntityKind.Player && _session.Transfers.CanTransfer;
+    /// <summary>Shows the Transfer button: players (or staff when supported by this game version).</summary>
+    public bool CanTransfer => _transfer is not null && _session.Transfers.CanTransferEntity(Entity);
 
     [CommunityToolkit.Mvvm.Input.RelayCommand]
     private void Transfer()
@@ -255,6 +283,30 @@ public sealed partial class EntityEditorViewModel : ObservableObject
         }
     }
 
+    [RelayCommand]
+    private void HealInjury() => RunQuickAction(NativePlayerAction.RemoveInjuries);
+
+    [RelayCommand]
+    private void ClearBan() => RunQuickAction(NativePlayerAction.RemoveBans);
+
+    [RelayCommand]
+    private void ClearUnhappiness() => RunQuickAction(NativePlayerAction.RemoveUnhappiness);
+
+    private void RunQuickAction(NativePlayerAction action)
+    {
+        if (!_session.CanRunQuickAction(Entity, action)) return;
+        try
+        {
+            var result = _session.RunQuickAction(Entity, action, _session.AutoSave);
+            Reload();
+            _status?.Invoke(result.Message);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            _status?.Invoke(ex.Message);
+        }
+    }
+
     public void NotifyCopiedId() => _status?.Invoke($"Copied Unique ID {Entity.Id} to clipboard.");
 
     partial void OnFieldSearchTextChanged(string? value)
@@ -284,9 +336,45 @@ public sealed partial class EntityEditorViewModel : ObservableObject
     [RelayCommand]
     private void ClearFieldSearch() => FieldSearchText = null;
 
+    [RelayCommand]
+    private void SetTrainedAtCurrentClub()
+    {
+        if (!CanSetTrainedAtCurrentClub) return;
+        if (_session.TryRead(Entity, "Contract.Club") is not int clubId) return;
+        _session.Set(Entity, "TrainedAtClub", clubId);
+        var clubName = _session.NameOf(EntityKind.Club, clubId);
+        if (_session.Database.Find(EntityKind.Club, clubId) is { } club
+            && _session.CanEdit(EntityKind.Player, "TrainedInNation")
+            && _session.TryRead(club, "Nation") is int nationId)
+        {
+            _session.Set(Entity, "TrainedInNation", nationId);
+        }
+        Reload();
+        _status?.Invoke(_session.AutoSave
+            ? $"Marked {Title} as trained at {clubName}."
+            : $"Marked {Title} as trained at {clubName}. Save changes to apply.");
+    }
+
+    [RelayCommand]
+    private void SetTrainedInClubNation()
+    {
+        if (!CanSetTrainedInClubNation) return;
+        if (_session.TryRead(Entity, "Contract.Club") is not int clubId
+            || _session.Database.Find(EntityKind.Club, clubId) is not { } club
+            || _session.TryRead(club, "Nation") is not int nationId)
+            return;
+        _session.Set(Entity, "TrainedInNation", nationId);
+        var nationName = _session.NameOf(EntityKind.Nation, nationId);
+        Reload();
+        _status?.Invoke(_session.AutoSave
+            ? $"Marked {Title} as trained in {nationName}."
+            : $"Marked {Title} as trained in {nationName}. Save changes to apply.");
+    }
+
     public void Reload()
     {
         foreach (var g in Groups) g.ReloadLoaded();
+        TraitsTab?.Reload();
         RefreshHeader();
     }
 
@@ -324,6 +412,12 @@ public sealed partial class EntityEditorViewModel : ObservableObject
             LoanBadge = _session.IsSupported(EntityKind.Player, "Loan.Club") && _session.TryRead(Entity, "Loan.Club") is int loanClubId
                 ? $"On loan at {_session.NameOf(EntityKind.Club, loanClubId)}"
                 : null;
+            IsInjuredStatus = _session.IsSupported(EntityKind.Player, "IsInjured") && _session.TryRead(Entity, "IsInjured") is true;
+            IsBannedStatus = _session.IsSupported(EntityKind.Player, "IsBanned") && _session.TryRead(Entity, "IsBanned") is true;
+            UnhappinessBadge = _session.IsSupported(EntityKind.Player, "Contract.UnhappinessReasons")
+                && _session.TryRead(Entity, "Contract.UnhappinessReasons") is int unh && unh > 0
+                ? unh == 1 ? "UNH" : $"UNH ({unh})"
+                : null;
             var ratings = _session.PositionalRatings(Entity);
             if (ratings.Count > 0)
             {
@@ -336,19 +430,52 @@ public sealed partial class EntityEditorViewModel : ObservableObject
                 PositionRatingsText = null;
                 PositionRatingsTooltip = null;
             }
+            var hgParts = new List<string>(3);
+            var clubId = _session.IsSupported(EntityKind.Player, "Contract.Club") ? _session.TryRead(Entity, "Contract.Club") as int? : null;
+            var trainedClubId = _session.IsSupported(EntityKind.Player, "TrainedAtClub") ? _session.TryRead(Entity, "TrainedAtClub") as int? : null;
+            var trainedNationId = _session.IsSupported(EntityKind.Player, "TrainedInNation") ? _session.TryRead(Entity, "TrainedInNation") as int? : null;
+            var secondNationId = _session.IsSupported(EntityKind.Player, "SecondNation") ? _session.TryRead(Entity, "SecondNation") as int? : null;
+            if (trainedClubId is { } tc) hgParts.Add($"Trained at {_session.NameOf(EntityKind.Club, tc)}");
+            if (trainedNationId is { } tn) hgParts.Add($"Trained in {_session.NameOf(EntityKind.Nation, tn)}");
+            if (secondNationId is { } sn) hgParts.Add($"2nd Nation: {_session.NameOf(EntityKind.Nation, sn)}");
+            HomeGrownSummary = hgParts.Count > 0 ? string.Join("  ·  ", hgParts) : null;
+            CanSetTrainedAtCurrentClub = clubId is { } cid
+                && _session.CanEdit(EntityKind.Player, "TrainedAtClub")
+                && trainedClubId != cid;
+            int? clubNationId = clubId is { } cid2 && _session.Database.Find(EntityKind.Club, cid2) is { } clubEnt && _session.IsSupported(EntityKind.Club, "Nation")
+                ? _session.TryRead(clubEnt, "Nation") as int?
+                : null;
+            CanSetTrainedInClubNation = clubNationId is { } cnid
+                && _session.CanEdit(EntityKind.Player, "TrainedInNation")
+                && trainedNationId != cnid;
+            var profileGroup = Groups.FirstOrDefault(g => g.Name == "Profile");
+            if (profileGroup is not null)
+                profileGroup.RadarAxes = PlayerScouting.ComputeRadar(_session, Entity)?.Axes;
         }
         else
         {
             AbilityBadge = null;
             LoanBadge = null;
+            IsInjuredStatus = false;
+            IsBannedStatus = false;
+            UnhappinessBadge = null;
             PositionRatingsText = null;
             PositionRatingsTooltip = null;
+            HomeGrownSummary = null;
+            CanSetTrainedAtCurrentClub = false;
+            CanSetTrainedInClubNation = false;
         }
         OnPropertyChanged(nameof(IsFrozen));
         OnPropertyChanged(nameof(IsOnlyUp));
         OnPropertyChanged(nameof(IsWatched));
         OnPropertyChanged(nameof(IsOnLoan));
         OnPropertyChanged(nameof(CanTerminateLoan));
+        OnPropertyChanged(nameof(CanHealInjury));
+        OnPropertyChanged(nameof(CanClearBan));
+        OnPropertyChanged(nameof(CanClearUnhappiness));
+        OnPropertyChanged(nameof(CanHealSquad));
+        OnPropertyChanged(nameof(CanClearSquadUnhappiness));
+        OnPropertyChanged(nameof(CanClearSquadBans));
         NotifyShortlistChanged();
     }
 

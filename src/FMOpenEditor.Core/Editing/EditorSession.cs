@@ -360,6 +360,129 @@ public sealed class EditorSession : IDisposable
         RaiseValuesChanged();
     }
 
+    /// <summary>Result of running a player or squad-wide quick fix (via FM27's native engine when live, or staged fallback).</summary>
+    public sealed record QuickActionResult(int AffectedCount, bool UsedNativeEngine, string Message);
+
+    /// <summary>Whether <paramref name="action"/> can be performed on <paramref name="target"/> (either natively or via editable fields).</summary>
+    public bool CanRunQuickAction(Entity target, NativePlayerAction action)
+    {
+        if (target.Kind is not (EntityKind.Player or EntityKind.Club)) return false;
+        if (Database.CanExecuteNativeAction(action) && Database.NativeActionProblem(target, action) is null)
+            return true;
+        var fallbackKey = action switch
+        {
+            NativePlayerAction.RemoveInjuries => "IsInjured",
+            NativePlayerAction.RemoveUnhappiness => "Contract.UnhappinessReasons",
+            NativePlayerAction.RemoveBans => "IsBanned",
+            _ => "",
+        };
+        return CanEdit(EntityKind.Player, fallbackKey);
+    }
+
+    /// <summary>
+    /// Clears injuries, unhappiness, or bans for a player or an entire club squad. Uses FM27's native
+    /// engine routine when available on a live save (clearing real injury/ban/concern objects immediately);
+    /// otherwise falls back to editing the mapped memory fields.
+    /// </summary>
+    public QuickActionResult RunQuickAction(Entity target, NativePlayerAction action, bool saveImmediately = false)
+    {
+        var label = action switch
+        {
+            NativePlayerAction.RemoveInjuries => "injuries",
+            NativePlayerAction.RemoveUnhappiness => "unhappiness",
+            NativePlayerAction.RemoveBans => "bans",
+            _ => action.ToString().ToLowerInvariant(),
+        };
+        var targetName = TryRead(target, PropertyCatalog.DisplayName) as string ?? target.ToString();
+
+        if (Database.CanExecuteNativeAction(action) && Database.NativeActionProblem(target, action) is null)
+        {
+            var affected = Database.ExecuteNativeAction(target, action);
+            var playersToInvalidate = target.Kind == EntityKind.Player
+                ? new[] { target }
+                : Database.GetClubPlayers(target).Append(target).ToArray();
+
+            // Clear any conflicting stale staged edits on those fields.
+            var clearedKey = action switch
+            {
+                NativePlayerAction.RemoveInjuries => "IsInjured",
+                NativePlayerAction.RemoveUnhappiness => "Contract.UnhappinessReasons",
+                NativePlayerAction.RemoveBans => "IsBanned",
+                _ => null,
+            };
+            if (clearedKey is not null)
+                foreach (var p in playersToInvalidate)
+                    Changes.Discard(p, clearedKey);
+
+            // Bonus polish: when healing injuries or clearing unhappiness on a single player, also boost Condition / Morale if editable.
+            if (target.Kind == EntityKind.Player && affected > 0)
+            {
+                if (action == NativePlayerAction.RemoveInjuries)
+                {
+                    if (CanEdit(EntityKind.Player, "Condition")) Set(target, "Condition", 10000);
+                    if (CanEdit(EntityKind.Player, "Jadedness")) Set(target, "Jadedness", 0);
+                    if (saveImmediately && !AutoSave) Save();
+                }
+                else if (action == NativePlayerAction.RemoveUnhappiness)
+                {
+                    if (CanEdit(EntityKind.Player, "Morale")) Set(target, "Morale", 20);
+                    if (saveImmediately && !AutoSave) Save();
+                }
+            }
+
+            InvalidateExternalEntities(playersToInvalidate);
+            var msg = target.Kind == EntityKind.Player
+                ? $"Cleared {label} in-game for {targetName}."
+                : affected == 0
+                    ? $"No squad players at {targetName} had active {label}."
+                    : $"Cleared {label} in-game for {affected} squad player(s) at {targetName}.";
+            return new QuickActionResult(affected, true, msg);
+        }
+
+        // Graceful fallback (Demo save or non-remote-exec): edit the mapped fields cleanly with Undo support.
+        var players = target.Kind == EntityKind.Player
+            ? new[] { target }
+            : Database.GetClubPlayers(target).ToArray();
+        var count = 0;
+        foreach (var p in players)
+        {
+            switch (action)
+            {
+                case NativePlayerAction.RemoveInjuries:
+                    if (CanEdit(EntityKind.Player, "IsInjured") && (target.Kind == EntityKind.Player || TryRead(p, "IsInjured") is true))
+                    {
+                        Set(p, "IsInjured", false);
+                        if (CanEdit(EntityKind.Player, "Condition")) Set(p, "Condition", 10000);
+                        if (CanEdit(EntityKind.Player, "Jadedness")) Set(p, "Jadedness", 0);
+                        count++;
+                    }
+                    break;
+                case NativePlayerAction.RemoveUnhappiness:
+                    if (CanEdit(EntityKind.Player, "Contract.UnhappinessReasons") && (target.Kind == EntityKind.Player || TryRead(p, "Contract.UnhappinessReasons") is int u && u > 0))
+                    {
+                        Set(p, "Contract.UnhappinessReasons", 0);
+                        if (CanEdit(EntityKind.Player, "Morale")) Set(p, "Morale", 20);
+                        count++;
+                    }
+                    break;
+                case NativePlayerAction.RemoveBans:
+                    if (CanEdit(EntityKind.Player, "IsBanned") && (target.Kind == EntityKind.Player || TryRead(p, "IsBanned") is true))
+                    {
+                        Set(p, "IsBanned", false);
+                        count++;
+                    }
+                    break;
+            }
+        }
+        if (count > 0 && saveImmediately && !AutoSave) Save();
+        var fallbackMsg = target.Kind == EntityKind.Player
+            ? $"Cleared {label} for {targetName}{(saveImmediately ? " and saved" : " (staged — click Save changes)")}."
+            : count == 0
+                ? $"No squad players at {targetName} had active {label}."
+                : $"Cleared {label} for {count} squad player(s) at {targetName}{(saveImmediately ? " and saved" : " (staged — click Save changes)")}.";
+        return new QuickActionResult(count, false, fallbackMsg);
+    }
+
     public IReadOnlyList<(PendingChange Change, Exception Error)> Save()
     {
         var pending = Changes.Pending.ToList();

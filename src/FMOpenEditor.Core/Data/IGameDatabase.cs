@@ -2,6 +2,14 @@ using FMOpenEditor.Core.Model;
 
 namespace FMOpenEditor.Core.Data;
 
+/// <summary>Game-engine native actions executed via FM27's own in-game editor routines.</summary>
+public enum NativePlayerAction
+{
+    RemoveInjuries,
+    RemoveUnhappiness,
+    RemoveBans,
+}
+
 /// <summary>
 /// The game's data, as seen by the editor. Values are typed per <see cref="ValueKind"/>
 /// (see <see cref="Values.Coerce"/>). Derived properties are not handled here; see
@@ -61,6 +69,9 @@ public interface IGameDatabase : IDisposable
         return result;
     }
 
+    /// <summary>Whether creating a brand-new loan deal (assigning a non-null <c>Loan.Club</c>) is supported.</summary>
+    bool CanAssignNewLoan => !IsLive && CanWrite(EntityKind.Player, "Loan.Club");
+
     /// <summary>Whether the game engine's native immediate-transfer function (generating Done Deal news &amp; career history) is available.</summary>
     bool CanExecuteNativeTransfer => false;
 
@@ -71,6 +82,17 @@ public interface IGameDatabase : IDisposable
     /// <summary>Invokes the game engine's native immediate-transfer function directly.</summary>
     void ExecuteNativeTransfer(Entity player, Entity toClub, long fee) =>
         throw new NotSupportedException(NativeTransferProblem(player, toClub, fee));
+
+    /// <summary>Whether the given single-player / squad-wide native engine action is available.</summary>
+    bool CanExecuteNativeAction(NativePlayerAction action) => false;
+
+    /// <summary>Why <paramref name="action"/> cannot execute natively on <paramref name="target"/> right now, or null when it can.</summary>
+    string? NativeActionProblem(Entity target, NativePlayerAction action) =>
+        "Native in-game engine actions are only available when connected to a supported live game.";
+
+    /// <summary>Invokes <paramref name="action"/> via the game engine for a player or an entire club squad. Returns affected player count.</summary>
+    int ExecuteNativeAction(Entity target, NativePlayerAction action) =>
+        throw new NotSupportedException(NativeActionProblem(target, action));
 
     /// <summary>Re-reads entity lists (players move, regens are created while the game runs).</summary>
     void Refresh();

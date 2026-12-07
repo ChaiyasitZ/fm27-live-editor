@@ -91,6 +91,15 @@
               </StackPanel>
             </Button>
 
+            <Button x:Name="UpdateButton" Classes="accent" Command="{Binding OpenUpdateCommand}"
+                    IsVisible="{Binding HasAvailableUpdate}" Padding="10,4"
+                    ToolTip.Tip="A newer version of FM27 Live Editor is available on GitHub Releases">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <c:Icon Kind="up" Size="13" />
+                <TextBlock Text="{Binding AvailableUpdateText}" FontSize="12" FontWeight="SemiBold" />
+              </StackPanel>
+            </Button>
+
             <StackPanel x:Name="TourAppearance" Orientation="Horizontal" Spacing="6">
               <!-- Day / night -->
               <Button Classes="icon" Command="{Binding ToggleThemeCommand}" ToolTip.Tip="Switch between day and night">

@@ -65,7 +65,7 @@
             <Image Source="{Binding Picture.Image}" Stretch="UniformToFill" />
           </Border>
           <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-            <TextBlock Classes="eyebrow" Text="TRANSFER" />
+            <TextBlock Classes="eyebrow" Text="{Binding Eyebrow}" />
             <TextBlock Classes="h1" Text="{Binding PlayerName}" TextTrimming="CharacterEllipsis" />
             <TextBlock Classes="muted" TextTrimming="CharacterEllipsis">
               <Run Text="At " /><Run Text="{Binding CurrentClub, Mode=OneWay}" /><Run Text="  ·  " />
@@ -84,7 +84,7 @@
             <Button x:Name="ConfirmButton" Classes="accent" Command="{Binding ConfirmCommand}" IsDefault="True">
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <c:Icon Kind="transfer" Size="15" />
-                <TextBlock Text="Transfer" />
+                <TextBlock Text="{Binding ConfirmButtonText}" />
               </StackPanel>
             </Button>
           </StackPanel>
@@ -171,7 +171,32 @@
             <!-- 2. The deal -->
             <StackPanel Spacing="10">
               <TextBlock Classes="h2" Text="The deal" />
-              <Grid ColumnDefinitions="150,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10">
+              <StackPanel Orientation="Horizontal" Spacing="16" IsVisible="{Binding CanCreateLoan}">
+                <RadioButton x:Name="PermanentDealOption" GroupName="dealType" Content="Permanent transfer" IsChecked="{Binding IsPermanent}" />
+                <RadioButton x:Name="LoanDealOption" GroupName="dealType" Content="Loan deal" IsChecked="{Binding IsLoanDeal}" />
+              </StackPanel>
+
+              <!-- Loan deal options -->
+              <Grid ColumnDefinitions="150,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10" IsVisible="{Binding IsLoanDeal}">
+                <TextBlock Classes="field" Text="Loan until" />
+                <CalendarDatePicker x:Name="LoanExpiryBox" Grid.Column="1" SelectedDate="{Binding LoanExpiry}"
+                                    DisplayDateStart="{Binding GameDate}" Width="200" HorizontalAlignment="Left" />
+
+                <TextBlock Grid.Row="1" Classes="field" Text="Monthly fee" />
+                <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                  <NumericUpDown x:Name="LoanMonthlyFeeBox" Value="{Binding LoanMonthlyFee}" Minimum="0" Increment="10000" FormatString="N0" Width="200" />
+                  <TextBlock Classes="muted" VerticalAlignment="Center" Text="{Binding CurrencySymbol}" />
+                </StackPanel>
+
+                <TextBlock Grid.Row="2" Classes="field" Text="Unused monthly fee" />
+                <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                  <NumericUpDown x:Name="LoanUnusedFeeBox" Value="{Binding LoanUnusedFee}" Minimum="0" Increment="10000" FormatString="N0" Width="200" />
+                  <TextBlock Classes="muted" VerticalAlignment="Center" Text="{Binding CurrencySymbol}" />
+                </StackPanel>
+              </Grid>
+
+              <!-- Permanent transfer options -->
+              <Grid ColumnDefinitions="150,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10" IsVisible="{Binding IsPermanent}">
                 <TextBlock Classes="field" Text="Transfer fee" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                   <NumericUpDown x:Name="FeeBox" Value="{Binding Fee}" Minimum="0" Increment="500000" FormatString="N0" Width="200" />
@@ -204,7 +229,7 @@
             </StackPanel>
 
             <!-- 3. The new contract -->
-            <StackPanel Spacing="10">
+            <StackPanel Spacing="10" IsVisible="{Binding IsPermanent}">
               <TextBlock Classes="h2" Text="New contract" />
               <Grid ColumnDefinitions="150,*" RowDefinitions="Auto,Auto" RowSpacing="10">
                 <TextBlock Classes="field" Text="Wage (per week)" IsVisible="{Binding CanEditWage}" />

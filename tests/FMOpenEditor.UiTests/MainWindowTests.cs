@@ -876,4 +876,116 @@ public class MainWindowTests
         Assert.NotNull(statusMsg);
         Assert.Contains("Done Deal news", statusMsg);
     }
+
+    [AvaloniaFact]
+    public void Groups_1_to_4_status_badges_loan_tabs_traits_radar_and_update_checker_work()
+    {
+        // 1. UpdateChecker version comparison (pure logic, no network).
+        Assert.True(UpdateChecker.IsNewerVersion("v1.6.0", "v1.7.0"));
+        Assert.True(UpdateChecker.IsNewerVersion("1.6.0", "2.0.0"));
+        Assert.False(UpdateChecker.IsNewerVersion("v1.7.0", "v1.7.0"));
+        Assert.False(UpdateChecker.IsNewerVersion("v1.7.0", "v1.6.9"));
+
+        using var vm = new MainWindowViewModel();
+        var w = new MainWindow { DataContext = vm, Width = 1440, Height = 880 };
+        w.Show();
+        vm.OpenDemoCommand.Execute(null);
+        Pump();
+
+        var session = vm.Session!;
+        var players = Assert.IsType<BrowserViewModel>(vm.CurrentPage);
+
+        // 2. Group 1: Injured/unhappy player shows badges and HealInjury / ClearUnhappiness clears them.
+        var injured = session.GetAll(EntityKind.Player).First(p => session.TryRead(p, "IsInjured") is true);
+        session.Set(injured, "Contract.UnhappinessReasons", 2);
+        players.Open(injured);
+        Pump();
+        var pEditor = players.Editor!;
+        Assert.True(pEditor.IsInjuredStatus);
+        Assert.True(pEditor.CanHealInjury);
+        Assert.True(pEditor.HasUnhappinessStatus);
+        Assert.True(pEditor.CanClearUnhappiness);
+
+        pEditor.HealInjuryCommand.Execute(null);
+        pEditor.ClearUnhappinessCommand.Execute(null);
+        Pump();
+        Assert.False(pEditor.IsInjuredStatus);
+        Assert.False(pEditor.HasUnhappinessStatus);
+
+        // 3. Group 3: Traits tab toggles conflicting traits cleanly & Home-grown quick button works.
+        Assert.NotNull(pEditor.TraitsTab);
+        Assert.Contains(pEditor.Tabs, t => t.Name == "Traits");
+        var traitsTab = pEditor.TraitsTab!;
+        traitsTab.ClearAllCommand.Execute(null);
+        Assert.Equal(0, traitsTab.ActiveCount);
+        var runLeft = traitsTab.VisibleGroups.SelectMany(g => g.Items).Single(i => i.Trait.Bit == 0);
+        var runRight = traitsTab.VisibleGroups.SelectMany(g => g.Items).Single(i => i.Trait.Bit == 1);
+        runLeft.IsChecked = true;
+        Assert.Equal(1, traitsTab.ActiveCount);
+        runRight.IsChecked = true;
+        Assert.False(runLeft.IsChecked); // auto-cleared conflicting trait
+        Assert.True(runRight.IsChecked);
+        Assert.Equal(1, traitsTab.ActiveCount);
+
+        var notHomeGrown = session.GetAll(EntityKind.Player)
+            .First(p => session.TryRead(p, "Contract.Club") is int cid && session.TryRead(p, "TrainedAtClub") as int? != cid);
+        players.Open(notHomeGrown);
+        Pump();
+        Assert.True(players.Editor!.CanSetTrainedAtCurrentClub);
+        players.Editor.SetTrainedAtCurrentClubCommand.Execute(null);
+        Pump();
+        Assert.False(players.Editor.CanSetTrainedAtCurrentClub);
+        Assert.True(players.Editor.HasHomeGrownSummary);
+
+        // 4. Group 4: Player Profile Radar and CompareWindow dual-radar render cleanly.
+        var profileGroup = players.Editor.Groups.Single(g => g.Name == "Profile");
+        Assert.True(profileGroup.HasRadar);
+        Assert.Equal(8, profileGroup.RadarAxes!.Count);
+
+        var pA = session.GetAll(EntityKind.Player)[0];
+        var pB = session.GetAll(EntityKind.Player)[1];
+        var cmpVm = new CompareViewModel(session, pA, pB);
+        Assert.True(cmpVm.HasRadar);
+        var cmpWin = new CompareWindow { DataContext = cmpVm };
+        cmpWin.Show();
+        Pump();
+        var radarCtrl = cmpWin.FindControl<FMOpenEditor.App.Controls.RadarChartControl>("CompareRadar");
+        Assert.NotNull(radarCtrl);
+        cmpWin.Close();
+
+        // 5. Group 2: Club Loaned In / Out on Loan tabs, Staff move, and Send on Loan in TransferWindow.
+        var loanedPlayer = session.GetAll(EntityKind.Player).First(p => session.TryRead(p, "Loan.Club") is int);
+        var loanClubId = (int)session.Read(loanedPlayer, "Loan.Club")!;
+        var parentClubId = (int)session.Read(loanedPlayer, "Contract.Club")!;
+        var relIndex = new RelationIndex(session);
+        var loanClubEditor = new EntityEditorViewModel(session, session.Database.Find(EntityKind.Club, loanClubId)!, relIndex, _ => { });
+        var loanedInTab = Assert.IsType<RelatedListViewModel>(loanClubEditor.Tabs.Single(t => t.Name == "Loaned In"));
+        Assert.Contains(loanedInTab.Items, i => i.Entity.Id == loanedPlayer.Id);
+        Assert.True(loanClubEditor.CanHealSquad);
+
+        var parentClubEditor = new EntityEditorViewModel(session, session.Database.Find(EntityKind.Club, parentClubId)!, relIndex, _ => { });
+        var outOnLoanTab = Assert.IsType<RelatedListViewModel>(parentClubEditor.Tabs.Single(t => t.Name == "Out on Loan"));
+        Assert.Contains(outOnLoanTab.Items, i => i.Entity.Id == loanedPlayer.Id);
+
+        // Send on Loan in TransferWindow
+        var candidate = session.GetAll(EntityKind.Player).First(p => session.TryRead(p, "Contract.Club") is int && session.TryRead(p, "Loan.Club") is null);
+        var candParentId = (int)session.Read(candidate, "Contract.Club")!;
+        var loanDest = session.GetAll(EntityKind.Club).First(c => c.Id != candParentId);
+        var tvm = new TransferViewModel(session, candidate, _ => { });
+        var tw = new TransferWindow { DataContext = tvm };
+        tw.Show();
+        Pump();
+        Assert.True(tvm.CanCreateLoan);
+        tvm.IsLoanDeal = true;
+        tvm.ChooseCommand.Execute(new ClubOption(loanDest, session.NameOf(EntityKind.Club, loanDest.Id), "", false));
+        Pump();
+        Assert.Equal("Send on loan", tvm.ConfirmButtonText);
+        Assert.Contains("on loan", tvm.Summary);
+        tvm.ConfirmCommand.Execute(null);
+        Pump();
+        tw.Close();
+        Assert.Equal(loanDest.Id, session.TryRead(candidate, "Loan.Club"));
+
+        w.Close();
+    }
 }

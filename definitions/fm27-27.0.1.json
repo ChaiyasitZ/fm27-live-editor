@@ -411,6 +411,13 @@
         "maxLength": 64,
         "verified": false
       },
+      "PreferredMoves": {
+        "offset": "0xC0",
+        "type": "u64",
+        "scale": 1,
+        "maxLength": 64,
+        "verified": true
+      },
       "TrainedAtClub": {
         "offset": "0x0",
         "type": "entityPtr",
@@ -6101,6 +6108,41 @@
     "actorCastSlot": "0x698",
     "clubTeamPath": ["0x18", "0x0"],
     "teamClubPath": ["0x30"]
+  },
+  "nativeActions": {
+    "RemoveInjuries": {
+      "handlerClass": "game_plugin::action_ui_handler_helper::PLAYER_REMOVE_ALL_INJURIES_ACTION_UI_HANDLER_SERVER",
+      "handlerSlot": 7,
+      "helperPattern": "4C 89 C1 E8 ?? ?? ?? ??",
+      "helperOpcodeOffset": 3,
+      "helperScanBytes": 64,
+      "targetPattern": "4C 89 F9 E8 ?? ?? ?? ??",
+      "targetOpcodeOffset": 3,
+      "targetScanBytes": 512,
+      "playerCastSlot": "0x678"
+    },
+    "RemoveUnhappiness": {
+      "handlerClass": "game_plugin::action_ui_handler_helper::PLAYER_REMOVE_ALL_UNHAPPINESS_ACTION_UI_HANDLER_SERVER",
+      "handlerSlot": 7,
+      "helperPattern": "4C 89 C1 E8 ?? ?? ?? ??",
+      "helperOpcodeOffset": 3,
+      "helperScanBytes": 64,
+      "targetPattern": "4C 89 F9 E8 ?? ?? ?? ??",
+      "targetOpcodeOffset": 3,
+      "targetScanBytes": 512,
+      "playerCastSlot": "0x678"
+    },
+    "RemoveBans": {
+      "handlerClass": "game_plugin::action_ui_handler_helper::PLAYER_REMOVE_ALL_BANS_ACTION_UI_HANDLER_SERVER",
+      "handlerSlot": 7,
+      "helperPattern": "4C 89 C1 E8 ?? ?? ?? ??",
+      "helperOpcodeOffset": 3,
+      "helperScanBytes": 64,
+      "targetPattern": "4C 89 E1 E8 ?? ?? ?? ??",
+      "targetOpcodeOffset": 3,
+      "targetScanBytes": 512,
+      "playerCastSlot": "0x678"
+    }
   },
   "currencyPreferenceFile": "Sports Interactive/Football Manager 27/Preferences/version 6/selected_currency.xml",
   "currencyPreferenceIds": [86, 4, 5, 11, 13, 20, 23, 28, 30, 31, 32, 56, 33, 41, 43, 45, 58, 63, 64, 67, 74, 77, 78, 84, 87, 73, 6, 95, 16, 18, 61, 94, 14, 17, 22, 34, 35, 38, 37, 36, 42, 51, 54, 66, 72, 69, 70, 71, 80, 91, 2, 92, 93, 71006962, 15, 62, 57, 79, 68, 85, 19, 96, 48, 65, 89, 26]

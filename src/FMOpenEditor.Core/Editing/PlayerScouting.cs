@@ -8,9 +8,72 @@ public sealed record PositionRating(string Position, int EffectiveAbility, int N
 /// <summary>One candidate returned by <see cref="PlayerScouting.FindSimilar"/>.</summary>
 public sealed record SimilarPlayerMatch(Entity Player, double SimilarityPercent);
 
-/// <summary>Scouting helpers: positional suitability ratings and finding players with similar attribute profiles.</summary>
+/// <summary>One spoke of the 8-axis player attribute radar polygon (0–20 scale).</summary>
+public sealed record RadarAxis(string Label, double Value, double Max = 20.0);
+
+/// <summary>Complete 8-axis radar profile for an outfield player or goalkeeper.</summary>
+public sealed record PlayerRadarProfile(bool IsGoalkeeper, IReadOnlyList<RadarAxis> Axes);
+
+/// <summary>Scouting helpers: positional suitability ratings, radar profiles, and finding players with similar attribute profiles.</summary>
 public static class PlayerScouting
 {
+    private static readonly (string Label, string[] Keys)[] OutfieldRadarAxes =
+    [
+        ("Attacking", ["Attr.Finishing", "Attr.OffTheBall", "Attr.Composure"]),
+        ("Technical", ["Attr.Technique", "Attr.FirstTouch", "Attr.Dribbling"]),
+        ("Vision", ["Attr.Passing", "Attr.Vision", "Attr.Flair", "Attr.Crossing"]),
+        ("Defending", ["Attr.Marking", "Attr.Tackling", "Attr.Positioning"]),
+        ("Aerial", ["Attr.Heading", "Attr.JumpingReach"]),
+        ("Speed", ["Attr.Pace", "Attr.Acceleration", "Attr.Agility"]),
+        ("Physical", ["Attr.Strength", "Attr.Stamina", "Attr.Balance", "Attr.NaturalFitness"]),
+        ("Mental", ["Attr.Decisions", "Attr.Anticipation", "Attr.Determination", "Attr.WorkRate", "Attr.Teamwork"]),
+    ];
+
+    private static readonly (string Label, string[] Keys)[] GoalkeeperRadarAxes =
+    [
+        ("Shot Stop", ["Attr.Reflexes", "Attr.OneOnOnes"]),
+        ("Handling", ["Attr.Handling", "Attr.CommandOfArea"]),
+        ("Aerial", ["Attr.AerialReach", "Attr.JumpingReach"]),
+        ("Distribution", ["Attr.Kicking", "Attr.Throwing", "Attr.Passing"]),
+        ("Command", ["Attr.Communication", "Attr.RushingOut", "Attr.Positioning"]),
+        ("Mental", ["Attr.Concentration", "Attr.Decisions", "Attr.Anticipation", "Attr.Composure"]),
+        ("Speed", ["Attr.Agility", "Attr.Acceleration", "Attr.Pace"]),
+        ("Physical", ["Attr.Strength", "Attr.Balance", "Attr.Stamina"]),
+    ];
+
+    /// <summary>
+    /// Computes an 8-axis attribute radar profile (0–20 scale) for a player. Pass <paramref name="forceGoalkeeper"/>
+    /// when comparing two players so both share identical axis labels.
+    /// </summary>
+    public static PlayerRadarProfile? ComputeRadar(EditorSession session, Entity player, bool? forceGoalkeeper = null)
+    {
+        if (player.Kind != EntityKind.Player) return null;
+        var isKeeper = forceGoalkeeper ?? (session.IsSupported(EntityKind.Player, "Pos.GK")
+            && session.TryRead(player, "Pos.GK") is { } gkRaw
+            && Values.ToDouble(gkRaw) >= 15);
+        var spec = isKeeper ? GoalkeeperRadarAxes : OutfieldRadarAxes;
+
+        var axes = new List<RadarAxis>(spec.Length);
+        var anyData = false;
+        foreach (var (label, keys) in spec)
+        {
+            double sum = 0;
+            var count = 0;
+            foreach (var key in keys)
+            {
+                if (!session.IsSupported(EntityKind.Player, key)) continue;
+                if (session.TryRead(player, key) is { } raw)
+                {
+                    sum += Math.Clamp(Values.ToDouble(raw), 0, 20);
+                    count++;
+                }
+            }
+            var avg = count > 0 ? Math.Round(sum / count, 1) : 0;
+            if (count > 0) anyData = true;
+            axes.Add(new RadarAxis(label, avg));
+        }
+        return anyData ? new PlayerRadarProfile(isKeeper, axes) : null;
+    }
     /// <summary>
     /// Finds players with the closest attribute profile to <paramref name="target"/> who can play at least
     /// one of the target's top positions.

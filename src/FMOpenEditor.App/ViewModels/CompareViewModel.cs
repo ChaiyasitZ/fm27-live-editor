@@ -25,6 +25,9 @@ public sealed partial class CompareViewModel : ObservableObject
     public string NameB { get; }
     public EntityPicture PictureA { get; }
     public EntityPicture PictureB { get; }
+    public IReadOnlyList<RadarAxis>? RadarA { get; }
+    public IReadOnlyList<RadarAxis>? RadarB { get; }
+    public bool HasRadar => RadarA is { Count: >= 3 } && RadarB is { Count: >= 3 };
     public ObservableCollection<CompareRow> Rows { get; } = [];
 
     [ObservableProperty] private bool _differencesOnly;
@@ -36,6 +39,20 @@ public sealed partial class CompareViewModel : ObservableObject
         NameB = session.TryRead(b, PropertyCatalog.DisplayName) as string ?? b.ToString();
         PictureA = new EntityPicture(a, FMOpenEditor.Core.Graphics.GraphicSize.Large);
         PictureB = new EntityPicture(b, FMOpenEditor.Core.Graphics.GraphicSize.Large);
+
+        if (a.Kind == EntityKind.Player && b.Kind == EntityKind.Player)
+        {
+            var profileA = PlayerScouting.ComputeRadar(session, a);
+            if (profileA is not null)
+            {
+                var profileB = PlayerScouting.ComputeRadar(session, b, forceGoalkeeper: profileA.IsGoalkeeper);
+                if (profileB is not null)
+                {
+                    RadarA = profileA.Axes;
+                    RadarB = profileB.Axes;
+                }
+            }
+        }
 
         _allRows = PropertyCatalog.For(a.Kind)
             .Where(p => p.Key != PropertyCatalog.DisplayName && session.IsSupported(a.Kind, p.Key))

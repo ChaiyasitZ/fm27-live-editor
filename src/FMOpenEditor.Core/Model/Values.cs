@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text.Json;
 
 namespace FMOpenEditor.Core.Model;
@@ -14,6 +15,28 @@ public static class Values
     /// </summary>
     public static object? Coerce(PropertyDef def, object? raw)
     {
+        if (def.Kind == ValueKind.BitMask64)
+        {
+            if (raw is JsonElement je)
+            {
+                if (je.ValueKind == JsonValueKind.Number && je.TryGetUInt64(out var ju)) return ju;
+                if (je.ValueKind == JsonValueKind.String) raw = je.GetString();
+                else if (je.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return 0UL;
+            }
+            if (raw is null || raw is string { Length: 0 }) return 0UL;
+            return raw switch
+            {
+                ulong u => u,
+                long l => unchecked((ulong)l),
+                int i => unchecked((ulong)i),
+                uint ui => ui,
+                string s when s.Trim().StartsWith("0x", StringComparison.OrdinalIgnoreCase) =>
+                    ulong.Parse(s.Trim()[2..], NumberStyles.HexNumber, Inv),
+                string s => ulong.Parse(s.Trim(), Inv),
+                _ => Convert.ToUInt64(raw, Inv),
+            };
+        }
+
         if (raw is JsonElement json) raw = FromJson(json);
         if (raw is null || raw is string { Length: 0 } && def.Kind is not ValueKind.Text)
         {
@@ -83,6 +106,7 @@ public static class Values
             (string x, string y) => string.Compare(x, y, StringComparison.CurrentCultureIgnoreCase),
             (DateOnly x, DateOnly y) => x.CompareTo(y),
             (bool x, bool y) => x.CompareTo(y),
+            (ulong x, ulong y) => x.CompareTo(y),
             _ => ToDouble(a).CompareTo(ToDouble(b)),
         };
     }
@@ -93,6 +117,7 @@ public static class Values
         value switch
         {
             null => def.Kind == ValueKind.Reference ? "—" : "",
+            ulong mask when def.Kind == ValueKind.BitMask64 => FormatBitMask(mask),
             long money when def.Kind == ValueKind.Money => FormatMoney(money),
             int idx when def.Kind == ValueKind.Choice && def.Choices is { } c && idx >= 0 && idx < c.Count => c[idx],
             int id when def.Kind == ValueKind.Reference && nameOf is not null && def.RefKind is { } k => nameOf(k, id),
@@ -104,4 +129,15 @@ public static class Values
 
     /// <summary>An amount in pounds, shown in the currency the user chose (see <see cref="Money"/>).</summary>
     public static string FormatMoney(long amount) => Money.Format(amount);
+
+    private static string FormatBitMask(ulong mask)
+    {
+        var count = BitOperations.PopCount(mask);
+        return count switch
+        {
+            0 => "None",
+            1 => "1 trait",
+            _ => $"{count} traits",
+        };
+    }
 }
