@@ -15,6 +15,19 @@ public interface IMemoryAccess
     IEnumerable<MemoryRegion> Regions();
 }
 
+/// <summary>Result of running a short x64 trampoline stub inside a live target process.</summary>
+public readonly record struct RemoteCallResult(bool Completed, uint ExitCode, byte[] OutputParamBlock, string? Error = null);
+
+/// <summary>
+/// Optional capability of an <see cref="IMemoryAccess"/> implementation that can invoke a short
+/// Windows x64 stub inside the target process via a remote thread.
+/// </summary>
+public interface IRemoteCodeExecutor
+{
+    bool CanExecuteRemoteCode { get; }
+    RemoteCallResult ExecuteRemoteStub(ReadOnlySpan<byte> paramBlock, ReadOnlySpan<byte> code, TimeSpan timeout);
+}
+
 public static class MemoryAccessExtensions
 {
     public static byte[] ReadBytes(this IMemoryAccess m, nint address, int count)

@@ -61,6 +61,17 @@ public interface IGameDatabase : IDisposable
         return result;
     }
 
+    /// <summary>Whether the game engine's native immediate-transfer function (generating Done Deal news &amp; career history) is available.</summary>
+    bool CanExecuteNativeTransfer => false;
+
+    /// <summary>Why an official in-game engine transfer cannot run right now, or null when it can.</summary>
+    string? NativeTransferProblem(Entity player, Entity toClub, long fee) =>
+        "Official in-game engine transfers are only available when connected to a supported live game.";
+
+    /// <summary>Invokes the game engine's native immediate-transfer function directly.</summary>
+    void ExecuteNativeTransfer(Entity player, Entity toClub, long fee) =>
+        throw new NotSupportedException(NativeTransferProblem(player, toClub, fee));
+
     /// <summary>Re-reads entity lists (players move, regens are created while the game runs).</summary>
     void Refresh();
 }

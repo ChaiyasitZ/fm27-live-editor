@@ -6091,6 +6091,17 @@
     "listing": "0x57",
     "cleared": ["0x28", "0x30", "0x68", "0x70", "0x78", "0x80", "0x88", "0x90", "0x98", "0xA0"]
   },
+  "nativeTransfer": {
+    "handlerClass": "game_plugin::action_ui_handler_helper::PERSON_IMMEDIATE_TRANSFER_ACTION_UI_HANDLER_SERVER",
+    "handlerSlot": 7,
+    "callPattern": "4C 89 F1 4C 89 FA 49 89 F8 41 89 C1 E8 ?? ?? ?? ??",
+    "callOpcodeOffset": 12,
+    "scanBytes": 288,
+    "playerCastSlot": "0x678",
+    "actorCastSlot": "0x698",
+    "clubTeamPath": ["0x18", "0x0"],
+    "teamClubPath": ["0x30"]
+  },
   "currencyPreferenceFile": "Sports Interactive/Football Manager 27/Preferences/version 6/selected_currency.xml",
   "currencyPreferenceIds": [86, 4, 5, 11, 13, 20, 23, 28, 30, 31, 32, 56, 33, 41, 43, 45, 58, 63, 64, 67, 74, 77, 78, 84, 87, 73, 6, 95, 16, 18, 61, 94, 14, 17, 22, 34, 35, 38, 37, 36, 42, 51, 54, 66, 72, 69, 70, 71, 80, 91, 2, 92, 93, 71006962, 15, 62, 57, 79, 68, 85, 19, 96, 48, 65, 89, 26]
 }

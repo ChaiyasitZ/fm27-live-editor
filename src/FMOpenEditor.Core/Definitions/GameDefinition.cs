@@ -46,6 +46,9 @@ public sealed class GameDefinition
     /// <summary>The game's pool of player contracts, from which a free agent's contract is taken. Optional.</summary>
     public ContractPoolDef? ContractPool { get; set; }
 
+    /// <summary>Optional description of the game engine's native immediate-transfer function (for generating in-game transfer news &amp; career history).</summary>
+    public NativeTransferDef? NativeTransfer { get; set; }
+
     /// <summary>
     /// How the game prices a player's attributes into current ability, keyed by position property
     /// ("Pos.ST"). Optional; without it the editor falls back to a plain average.
@@ -671,4 +674,39 @@ public sealed class ContractPoolDef
 
     /// <summary>Qwords set to zero: pointers and lists that must not be shared with the template.</summary>
     public List<string> Cleared { get; set; } = [];
+}
+
+/// <summary>
+/// Data-driven description of the game engine's native immediate-transfer function so the editor can
+/// locate it via RTTI + byte pattern across minor patches and invoke it to generate official Done Deal
+/// news, social reactions, solidarity contributions, and career history rows.
+/// </summary>
+public sealed class NativeTransferDef
+{
+    /// <summary>Demangled RTTI class name of the action UI handler whose vtable calls the transfer function.</summary>
+    public string HandlerClass { get; set; } = "";
+
+    /// <summary>Zero-based vtable slot index of the execute handler (FM27: 7).</summary>
+    public int HandlerSlot { get; set; } = 7;
+
+    /// <summary>Hex byte pattern (space-separated, ?? wildcards) inside the handler containing the 0xE8 CALL instruction.</summary>
+    public string CallPattern { get; set; } = "";
+
+    /// <summary>Byte offset of the 0xE8 CALL opcode inside <see cref="CallPattern"/>.</summary>
+    public int CallOpcodeOffset { get; set; }
+
+    /// <summary>Maximum number of bytes to scan inside the handler function.</summary>
+    public int ScanBytes { get; set; } = 0x120;
+
+    /// <summary>Byte offset inside <c>db::PERSON</c>'s vtable of <c>as_player()</c> (FM27: "0x678").</summary>
+    public string PlayerCastSlot { get; set; } = "0x678";
+
+    /// <summary>Byte offset inside <c>db::PERSON</c>'s vtable of <c>as_human()</c> (FM27: "0x698").</summary>
+    public string ActorCastSlot { get; set; } = "0x698";
+
+    /// <summary>Pointer hops from a <c>Club</c> record to its first <c>Team</c> (FM27: ["0x18", "0x0"]).</summary>
+    public List<string> ClubTeamPath { get; set; } = ["0x18", "0x0"];
+
+    /// <summary>Pointer hops from a <c>Team</c> record back to its owning <c>Club</c> for sanity verification (FM27: ["0x30"]).</summary>
+    public List<string> TeamClubPath { get; set; } = ["0x30"];
 }

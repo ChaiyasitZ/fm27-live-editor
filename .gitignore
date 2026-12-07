@@ -11,3 +11,7 @@ artifacts/
 
 # Demo-save captures from the UI tests (SCREENSHOTS=1); the README uses live ones
 docs/screenshots/demo/
+
+# Python research script caches
+__pycache__/
+*.pyc

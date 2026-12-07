@@ -70,7 +70,7 @@ public sealed partial class TransferViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(ConfirmCommand))]
     private decimal? _fee = 0;
 
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsFuture), nameof(Problem), nameof(HasProblem), nameof(Summary), nameof(FutureNote))]
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsFuture), nameof(Problem), nameof(HasProblem), nameof(Summary), nameof(FutureNote), nameof(ShowMoveMoneyOption), nameof(ShowSilentCareerNote))]
     [NotifyCanExecuteChangedFor(nameof(ConfirmCommand))]
     private bool _isNow = true;
 
@@ -88,6 +88,10 @@ public sealed partial class TransferViewModel : ObservableObject
     private DateTime? _contractExpiry;
 
     [ObservableProperty] private bool _moveMoney = true;
+
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(Problem), nameof(HasProblem), nameof(Summary), nameof(ShowMoveMoneyOption), nameof(ShowSilentCareerNote), nameof(TransferModeNote))]
+    [NotifyCanExecuteChangedFor(nameof(ConfirmCommand))]
+    private bool _useInGameEngine;
 
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasScheduled))] private string? _scheduledText;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasActiveLoan), nameof(CanTerminateLoan))] private string? _loanBannerText;
@@ -107,8 +111,16 @@ public sealed partial class TransferViewModel : ObservableObject
     public bool CanEditWage => _session.CanEdit(EntityKind.Player, "Contract.Wage");
     public bool CanEditExpiry => _session.CanEdit(EntityKind.Player, "Contract.Expiry");
     public bool CanMoveMoney => _session.CanEdit(EntityKind.Club, "Finance.Balance");
+    public bool CanUseInGameEngine => _session.Transfers.CanUseInGameEngine;
+    public bool ShowNativeEngineOption => CanUseInGameEngine;
+    public bool ShowMoveMoneyOption => CanMoveMoney && !(UseInGameEngine && IsNow);
+    public bool ShowSilentCareerNote => IsLive && !(UseInGameEngine && IsNow);
     public bool IsLive => _session.Database.IsLive;
     public DateTime GameDate => _session.GameDate.ToDateTime(TimeOnly.MinValue);
+
+    public string TransferModeNote => UseInGameEngine
+        ? "Runs through Football Manager's own transfer engine: creates Done Deal news, Top Reactions, solidarity payments, and Career History. Takes effect immediately (cannot be undone) — use while the game is idle, not during a match or day advance."
+        : "Silent memory edit: stages the move for Save changes and supports Undo last save, but creates no in-game transfer news or Career History fee row.";
 
     public string FutureNote => _session.Transfers.CanBookInGame
         ? "The game will make the move on that date."
@@ -136,6 +148,7 @@ public sealed partial class TransferViewModel : ObservableObject
         _date = game.AddMonths(1).ToDateTime(TimeOnly.MinValue);
         var expiry = session.TryRead(player, "Contract.Expiry") as DateOnly?;
         _contractExpiry = (expiry is { } e && e > game.AddMonths(6) ? e : game.AddYears(3)).ToDateTime(TimeOnly.MinValue);
+        _useInGameEngine = session.Transfers.CanUseInGameEngine;
         RefreshScheduled();
         RefreshLoan();
         Results.CollectionChanged += (_, _) =>
@@ -231,6 +244,7 @@ public sealed partial class TransferViewModel : ObservableObject
             Wage = CanEditWage && Wage is { } w ? Money.ToBase((double)w) : null,
             ContractExpiry = CanEditExpiry && ContractExpiry is { } e ? DateOnly.FromDateTime(e) : null,
             MoveMoney = MoveMoney,
+            UseInGameEngine = CanUseInGameEngine && UseInGameEngine,
         };
     }
 
@@ -254,7 +268,10 @@ public sealed partial class TransferViewModel : ObservableObject
             if (SelectedClub is null) return "";
             var fee = Fee is > 0 ? $"for {Values.FormatMoney(Money.ToBase((double)Fee))}" : "on a free";
             var when = IsNow || Date is null ? "now" : $"on {DateOnly.FromDateTime(Date.Value):dd MMM yyyy}";
-            return $"{PlayerName} joins {SelectedClub.Name} {fee}, {when}.";
+            var suffix = CanUseInGameEngine && UseInGameEngine && (IsNow || Date is null)
+                ? " (official in-game deal with news)"
+                : "";
+            return $"{PlayerName} joins {SelectedClub.Name} {fee}, {when}{suffix}.";
         }
     }
 
@@ -270,6 +287,7 @@ public sealed partial class TransferViewModel : ObservableObject
             var club = SelectedClub!.Name;
             _status(outcome switch
             {
+                TransferOutcome.ExecutedInGame => $"{PlayerName} completed an official move to {club} in-game (Done Deal news & career history created).",
                 TransferOutcome.Scheduled => $"{PlayerName} will join {club} on {request.Date:dd MMM yyyy}. Keep the editor connected until then.",
                 TransferOutcome.BookedInGame => $"{PlayerName}'s move to {club} is booked for {request.Date:dd MMM yyyy}. Save changes to apply in the game.",
                 _ when _session.AutoSave => $"{PlayerName} joined {club}.",

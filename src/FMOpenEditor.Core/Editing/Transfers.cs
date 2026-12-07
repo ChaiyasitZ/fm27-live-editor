@@ -19,6 +19,13 @@ public sealed record TransferRequest(Entity Player, Entity ToClub)
 
     /// <summary>Take the fee from the buyer's balance and transfer budget and give it to the seller.</summary>
     public bool MoveMoney { get; init; } = true;
+
+    /// <summary>
+    /// When true and supported by the connected live game, invokes the game engine's native immediate-transfer
+    /// routine so the game generates official Done Deal news, social reactions, solidarity payments, and
+    /// career history rows. Runs immediately in-game and cannot be undone via Undo last save.
+    /// </summary>
+    public bool UseInGameEngine { get; init; }
 }
 
 /// <summary>A future transfer the editor carries out itself when the game reaches its date.</summary>
@@ -33,6 +40,8 @@ public enum TransferOutcome
     BookedInGame,
     /// <summary>Held by the editor until the game reaches the date.</summary>
     Scheduled,
+    /// <summary>Executed directly by the game engine (with Done Deal news, social reactions &amp; career history).</summary>
+    ExecutedInGame,
 }
 
 /// <summary>
@@ -67,6 +76,9 @@ public sealed class TransferService(EditorSession session)
 
     /// <summary>Whether players can be moved at all in this game version.</summary>
     public bool CanTransfer => session.CanEdit(EntityKind.Player, Club);
+
+    /// <summary>Whether the connected live game supports native engine transfers (generating Done Deal news &amp; career history).</summary>
+    public bool CanUseInGameEngine => session.Database.CanExecuteNativeTransfer;
 
     /// <summary>Whether active loans can be terminated in this game version.</summary>
     public bool CanTerminateLoan => session.CanEdit(EntityKind.Player, "Loan.Club");
@@ -135,7 +147,9 @@ public sealed class TransferService(EditorSession session)
     /// <summary>Why <paramref name="request"/> can't go ahead, or null when it can.</summary>
     public string? Problem(TransferRequest request)
     {
-        if (!CanTransfer) return "Moving players isn't supported for this game version yet.";
+        var immediate = request.Date is null || request.Date <= session.GameDate;
+        var nativeImmediate = request.UseInGameEngine && immediate;
+        if (!nativeImmediate && !CanTransfer) return "Moving players isn't supported for this game version yet.";
         if (request.Player.Kind != EntityKind.Player) return "Only players can be transferred.";
         if (request.ToClub.Kind != EntityKind.Club) return "Pick a club to move to.";
         if (session.TryRead(request.Player, Club) is int current && current == request.ToClub.Id)
@@ -144,7 +158,15 @@ public sealed class TransferService(EditorSession session)
             return CanTerminateLoan
                 ? "Players out on loan must have their loan terminated before transferring."
                 : "Players out on loan can't be transferred yet. Wait until the loan ends.";
-        if (session.Database.WriteProblem(request.Player, Club, request.ToClub.Id) is { } why) return why;
+        if (nativeImmediate)
+        {
+            if (session.Database.NativeTransferProblem(request.Player, request.ToClub, request.Fee) is { } nativeWhy)
+                return nativeWhy;
+        }
+        else if (session.Database.WriteProblem(request.Player, Club, request.ToClub.Id) is { } why)
+        {
+            return why;
+        }
         if (request.Fee < 0) return "The fee can't be negative.";
         if (request.Wage < 0) return "The wage can't be negative.";
         var start = StartDate(request);
@@ -171,8 +193,62 @@ public sealed class TransferService(EditorSession session)
             return TransferOutcome.Scheduled;
         }
 
+        if (request.UseInGameEngine)
+        {
+            ExecuteNative(request);
+            return TransferOutcome.ExecutedInGame;
+        }
+
         Apply(request, session.Set);
         return TransferOutcome.Done;
+    }
+
+    private void ExecuteNative(TransferRequest r)
+    {
+        var player = r.Player;
+        var from = session.TryRead(player, Club) is int fromId ? session.Database.Find(EntityKind.Club, fromId) : null;
+
+        // If the user staged a loan termination right before clicking Transfer, flush it to the live game
+        // first so the engine sees the player cleanly back at their parent club.
+        if (session.Changes.TryGet(player, "Loan.Club", out var stagedLoan) && stagedLoan is null)
+        {
+            session.Database.Write(player, "Loan.Club", null);
+            session.Discard(player, "Loan.Club");
+        }
+
+        session.Database.ExecuteNativeTransfer(player, r.ToClub, r.Fee);
+
+        // Clear any stale staged contract edits on this player so the fresh contract is reflected cleanly.
+        foreach (var key in new[] { Club, "Contract.Wage", "Contract.Start", "Contract.Expiry", "Contract.Joined", "Contract.SquadNumber", "Contract.TransferListed", "Contract.LoanListed", "Loan.Club" })
+            session.Discard(player, key);
+
+        // Sync requested Wage & ContractExpiry onto the newly generated contract when supported.
+        if (r.Wage is { } wage && Can(player, "Contract.Wage"))
+        {
+            try
+            {
+                var def = PropertyCatalog.Get(player.Kind, "Contract.Wage");
+                session.Database.Write(player, "Contract.Wage", Values.Coerce(def, wage));
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.DiagnosticLog.Warn("NativeTransfer", $"Transfer succeeded but could not sync wage for {player}: {ex.Message}");
+            }
+        }
+        if (r.ContractExpiry is { } expiry && Can(player, "Contract.Expiry"))
+        {
+            try
+            {
+                var def = PropertyCatalog.Get(player.Kind, "Contract.Expiry");
+                session.Database.Write(player, "Contract.Expiry", Values.Coerce(def, expiry));
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.DiagnosticLog.Warn("NativeTransfer", $"Transfer succeeded but could not sync contract expiry for {player}: {ex.Message}");
+            }
+        }
+
+        session.InvalidateExternalEntities(player, from, r.ToClub);
     }
 
     public void Cancel(Entity player)
@@ -247,11 +323,18 @@ public sealed class TransferService(EditorSession session)
             }
             try
             {
-                Apply(s.Request, (e, k, v) =>
+                if (s.Request.UseInGameEngine && CanUseInGameEngine)
                 {
-                    var def = PropertyCatalog.Get(e.Kind, k);
-                    session.Database.Write(e, k, Values.Coerce(def, v));
-                });
+                    ExecuteNative(s.Request with { Date = null });
+                }
+                else
+                {
+                    Apply(s.Request, (e, k, v) =>
+                    {
+                        var def = PropertyCatalog.Get(e.Kind, k);
+                        session.Database.Write(e, k, Values.Coerce(def, v));
+                    });
+                }
                 done++;
             }
             catch (Data.StaleEntityException ex)

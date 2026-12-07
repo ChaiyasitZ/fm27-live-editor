@@ -64,18 +64,30 @@ This fork focuses on eliminating UI freezes, search lag, and selection delays wh
 ### 7. Block Memory Reader, Watch Persistence & Edit Recipes (Phase 6)
 - **Thread-Local Block Memory Cache (`1 KB` Window)**: Batches adjacent field reads around a record base (`[recordBase - 0x200, recordBase + 0x200)`) into a single `ReadProcessMemory` syscall during search, watcher ticks, ability balancing, and stats copy, invalidated immediately on any write.
 - **Persistent Watch List & Scheduled Transfers (`SessionStateStore`)**: Automatically saves and restores frozen/only-up attribute watches and scheduled transfers across sessions by game **Unique ID** (`%LOCALAPPDATA%/FMOpenEditor/session-state.json`).
-- **Portable Edit Recipes (`EditRecipe`)**: Export staged or committed edits to JSON keyed by Unique ID and re-apply them to another save or after reloading.
+- **Portable Edit Recipes (`EditRecipe`)**: Export staged or committed edits to JSON keyed by Unique ID and re-apply them to another save or after reloading directly from the **Recipes** toolbar menu.
+
+### 8. Official In-Game Transfers with Done Deal News & History (`v1.6.0`)
+- **Native FM27 Transfer Engine Integration**: When transferring a player on a live FM27 save, the **Official in-game transfer (generates Done Deal news & Career History)** mode invokes FM27's own native transfer handler (resolved automatically via RTTI from `PERSON_IMMEDIATE_TRANSFER_ACTION_UI_HANDLER_SERVER` — zero hardcoded RVAs).
+- **Full In-Game Context**: Triggers genuine **Transfer Overview — Done Deal** cards, inbox **Transfer News** articles, **Top Reactions** social posts, automatic **solidarity contributions**, and **Career History** transfer fee rows while syncing your chosen wage and contract expiry onto the newly created contract.
+- **Silent Memory Transfer Mode Still Available**: Uncheck the option anytime to fall back to direct memory-write transfers with full **Undo last save** support and manual club-balance adjustment.
+
+### 9. Loan Management, Scouting & Workflow Upgrades (`v1.3.0`–`v1.5.0`)
+- **Loan Contract Editing & Safe Loan Termination**: Edit `Loan.Start`, `Loan.Expiry`, `Loan.MonthlyFee`, and `Loan.UnusedFee`, scout players with the **"On loan"** quick filter, and terminate active loans with one click (from the player editor, grid context menu, presets, or directly inside **TransferWindow**) with checked Undo support.
+- **Shortlist, Positional Ratings & Similar Players**: Maintain a persistent per-save **Shortlist**, inspect calculated **Positional Suitability Ratings** on every player, and use **Find Similar Players** to scout statistical matches across the database.
+- **Custom Presets & Saved Scout Filters**: Save any Mass Edit action as a reusable custom JSON preset (`Save as preset…`) and store complex Advanced Search queries as one-click **Saved Filters** (`Save filter…`).
+- **Searchable Reference Picker & Cross-Tab Field Filter**: Instant top-60 searchable picker for massive reference lists (36k+ clubs, 58k+ cities), cross-tab **Field Filter** box in the entity editor, customizable table columns + CSV export, and persisted editor preferences (including **Auto-adjust CA/PA** and **Save instantly**).
+- **Expanded FM27 Club & Finance Mappings**: Edit `AllowLicensedKits`, `Manager.Unsackable`, `AllowSquadRegistrationAnytime`, `AllowSquadNumbersAnytime`, `Finance.SugarDaddy`, `Finance.EmbargoStart/End/Appeal`, `Finance.ScoutingBudget`, `Finance.MinTransferBudget`, and `Finance.CurrentWageBill`, plus squad-wide presets (**Heal squad**, **Inspire squad**, **Remove squad bans**, **Unlock club & manager rules**, **Remove transfer embargo**, **Terminate loan**).
 
 ---
 
 ## ✨ Key Features
 
-- **Live Player & Staff Editing**: Edit attributes, CA/PA (with automatic ability balancing), positions, reputation, condition, morale, **team cohesion**, **tactical familiarity**, and contract details. Edits are staged until you click **Save changes** (or enable **Save instantly**), with full **Undo last save** support.
-- **One-Click Presets & Mass Edit**: Apply JSON presets (**Heal**, **Inspire**, **Make WonderKid**, **Max Attributes**, **Rich Owner**, **Top Facilities**, **Remove Bans**, **Remove Brexit**) or mass-edit any property across selected rows.
-- **Advanced Search & Compare**: Filter by any combination of properties and compare two records side by side.
-- **Club & Competition Management**: Edit club finances, transfer/wage budgets, facilities, kits, stadiums, and league standings across **17 record types and ~540 mapped fields**.
-- **Live Transfers**: Move players between clubs (or sign free agents) immediately or on a scheduled date.
-- **Freeze & Only-Up Watcher**: Lock player attributes or allow them to only increase while the game runs.
+- **Live Player & Staff Editing**: Edit attributes, CA/PA (with automatic ability balancing), positions, reputation, condition, morale, **team cohesion**, **tactical familiarity**, contract & **loan** details, and **positional suitability ratings**. Edits are staged until you click **Save changes** (or enable **Save instantly**), with full **Undo last save** support.
+- **Official & Silent Live Transfers**: Execute **official in-game transfers** that generate real Done Deal news, Top Reactions, solidarity payouts, and Career History rows — or use silent memory transfers (immediate or scheduled) and one-click **Terminate Loan**.
+- **One-Click Presets, Custom Presets & Mass Edit**: Apply built-in or user-saved JSON presets (**Heal**, **Inspire**, **Heal/Inspire Squad**, **Make WonderKid**, **Max Attributes**, **Rich Owner**, **Top Facilities**, **Unlock Club & Manager Rules**, **Remove Transfer Embargo**, **Remove Bans**, **Terminate Loan**, **Remove Brexit**) or mass-edit any property across selected rows.
+- **Advanced Scouting, Shortlist, Similar Players & Compare**: Filter with saved scout filters or quick filters (`On loan`, wonderkids, expiring contracts, etc.), bookmark targets to a persistent **Shortlist**, find statistically **Similar Players**, export results to **CSV**, and compare two records side by side.
+- **Club & Competition Management**: Edit club finances, transfer/wage/scouting budgets, transfer embargoes, board/squad rules, facilities, kits, stadiums, and league standings across **17 record types and ~540 mapped fields**.
+- **Freeze & Only-Up Watcher + Portable Recipes**: Lock or only-increase player attributes automatically while the game runs, and export/import portable JSON **Edit Recipes** across saves.
 - **Graphics Pack Integration**: Automatically loads player faces, club badges, competition logos, and flags from your local Football Manager `graphics` folder.
 
 | Player Editor | Club Finances | Club Squad |

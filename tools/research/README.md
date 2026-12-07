@@ -22,5 +22,6 @@ The other files:
 - `show.py`: prints `fields.json` per record type.
 - `deep.py`: analyses chosen field codes of one function with larger inlining limits, for handlers the full run gives up on.
 - `slot.py`: disassembles chosen vtable slots of a class.
+- `verify_native_transfer.py`: standalone stdlib-only verifier (no running game or third-party packages required) that checks `definitions/fm27-27.0.1.json`'s `nativeTransfer` RTTI handler, `ImmediateTransfer` call pattern, `db::ACTUAL_PLAYER`/`db::HUMAN_NON_PLAYER` downcast vtable slots, and `db::LOAN_CONTRACT` date getters directly against `game_plugin.dll` on disk. Run `python tools/research/verify_native_transfer.py` after any game patch.
 
-After a game patch, rerun steps 3 to 6. Class names and field codes survive patches. Offsets may move, and so may the few hard-coded function addresses in `allrun.py` and `extra_targets.txt` (the person get/set functions, which sit behind adjustor thunks). Running `d.py` on the class's vtable slots finds them again.
+After a game patch, run `verify_native_transfer.py` first to verify native-transfer and loan invariants offline, then rerun steps 3 to 6 if memory offsets shifted. Class names and field codes survive patches. Offsets may move, and so may the few hard-coded function addresses in `allrun.py` and `extra_targets.txt` (the person get/set functions, which sit behind adjustor thunks). Running `d.py` on the class's vtable slots finds them again.

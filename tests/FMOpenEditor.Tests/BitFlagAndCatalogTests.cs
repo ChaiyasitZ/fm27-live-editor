@@ -1705,4 +1705,209 @@ public class BitFlagAndCatalogTests
         Assert.DoesNotContain(p1, ReadVec(teamA + 0x38));
         Assert.Contains(p1, ReadVec(teamC + 0x38));
     }
+
+    private sealed class FakeRemoteMemory(FakeMemory inner, Func<byte[], byte[], RemoteCallResult> onExecute) : IMemoryAccess, IRemoteCodeExecutor
+    {
+        public bool CanExecuteRemoteCode { get; set; } = true;
+        public bool Read(nint address, Span<byte> buffer) => inner.Read(address, buffer);
+        public bool Write(nint address, ReadOnlySpan<byte> data) => inner.Write(address, data);
+        public IEnumerable<MemoryRegion> Regions() => inner.Regions();
+        public RemoteCallResult ExecuteRemoteStub(ReadOnlySpan<byte> paramBlock, ReadOnlySpan<byte> code, TimeSpan timeout) =>
+            onExecute(paramBlock.ToArray(), code.ToArray());
+    }
+
+    [Fact]
+    public void Native_transfer_definition_pattern_resolver_stub_and_post_sync_work()
+    {
+        // 1. Verify fm27-27.0.1.json nativeTransfer definition.
+        var fm27 = GameDefinition.Load(Path.Combine(RepoFolder("definitions"), "fm27-27.0.1.json"));
+        Assert.NotNull(fm27.NativeTransfer);
+        var nt = fm27.NativeTransfer!;
+        Assert.Equal("game_plugin::action_ui_handler_helper::PERSON_IMMEDIATE_TRANSFER_ACTION_UI_HANDLER_SERVER", nt.HandlerClass);
+        Assert.Equal(7, nt.HandlerSlot);
+        Assert.Equal(12, nt.CallOpcodeOffset);
+        Assert.Equal("0x678", nt.PlayerCastSlot);
+        Assert.Equal("0x698", nt.ActorCastSlot);
+
+        // 2. Verify RTTI vtable slot -> E8 call pattern resolution.
+        var raw = new FakeMemory().Map(Module, 0x4000).Map(Heap, 0x10000);
+        nint handlerVt = Module + 0x2000;
+        nint handlerFn = Module + 0x1000;
+        nint targetFn = Module + 0x1800;
+        raw.I64(handlerVt + 7 * 8, handlerFn);
+        byte[] patternPrefix = [0x90, 0x90, 0x4C, 0x89, 0xF1, 0x4C, 0x89, 0xFA, 0x49, 0x89, 0xF8, 0x41, 0x89, 0xC1, 0xE8];
+        raw.Bytes(handlerFn + 0x20, patternPrefix);
+        var relDisp = (int)(targetFn - (handlerFn + 0x20 + patternPrefix.Length + 4));
+        raw.I32(handlerFn + 0x20 + patternPrefix.Length, relDisp);
+
+        Assert.Equal(targetFn, LiveDatabase.ResolveNativeTransferFromVtable(raw, Module, 0x4000, handlerVt, nt));
+        // Corrupted opcode refuses cleanly (returns 0).
+        raw.Bytes(handlerFn + 0x20 + 14, 0x90);
+        Assert.Equal(0, LiveDatabase.ResolveNativeTransferFromVtable(raw, Module, 0x4000, handlerVt, nt));
+
+        // 3. Verify x64 trampoline stub layout and parameter block serialization.
+        var stub = LiveDatabase.BuildNativeTransferStub();
+        Assert.Equal(0x62, stub.Length);
+        Assert.Equal(new byte[] { 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x20 }, stub[..7]);
+        Assert.Equal(0x34, stub[0x22]); // jmp +0x34 from 0x23 -> 0x57
+        Assert.Equal(0x18, stub[0x3E]); // jmp +0x18 from 0x3F -> 0x57
+        Assert.Equal(0xC3, stub[^1]);   // ret
+
+        // 4. Full fake-memory LiveDatabase native transfer with active human manager selection, loan flush & post-sync.
+        nint p1 = Heap + 0x1400, hProfile = Heap + 0x1800, hReal = Heap + 0x1C00;
+        nint clubA = Heap + 0x2000, clubB = Heap + 0x2100, clubL = Heap + 0x2200;
+        nint teamA = Heap + 0x3000, teamB = Heap + 0x3100, teamL = Heap + 0x3200;
+        nint cPlayer = Heap + 0x4000, cHuman = Heap + 0x4200, secTable = Heap + 0x4400, loanContract = Heap + 0x4600;
+
+        raw.I64(Module + 0x800, Heap);
+        raw.I64(Module + 0x880, Heap + 0x080);
+        raw.I64(Module + 0x900, Heap + 0x100);
+        raw.I64(Module + 0xA00, Heap + 0x200);
+
+        raw.I64(Heap, Heap + 0x500); raw.I64(Heap + 8, Heap + 0x508); raw.I64(Heap + 0x500, p1);
+        raw.I64(Heap + 0x080, Heap + 0x580); raw.I32(Heap + 0x088, 2);
+        raw.I64(Heap + 0x580, hProfile); raw.I64(Heap + 0x588, hReal);
+        raw.I64(Heap + 0x100, Heap + 0x600); raw.I32(Heap + 0x108, 3);
+        raw.I64(Heap + 0x600, clubA); raw.I64(Heap + 0x608, clubB); raw.I64(Heap + 0x610, clubL);
+        raw.I64(Heap + 0x200, Heap + 0x700); raw.I32(Heap + 0x208, 3);
+        raw.I64(Heap + 0x700, teamA); raw.I64(Heap + 0x708, teamB); raw.I64(Heap + 0x710, teamL);
+
+        void Vec(nint at, nint storage, int cap, params nint[] items)
+        {
+            for (var i = 0; i < items.Length; i++) raw.I64(storage + i * 8, items[i]);
+            raw.I64(at, storage); raw.I64(at + 8, storage + items.Length * 8); raw.I64(at + 16, storage + cap * 8);
+        }
+
+        raw.I32(clubA + 0xC, 10); Vec(clubA + 0x18, Heap + 0x5000, 2, teamA);
+        raw.I32(clubB + 0xC, 20); Vec(clubB + 0x18, Heap + 0x5100, 2, teamB);
+        raw.I32(clubL + 0xC, 30); Vec(clubL + 0x18, Heap + 0x5200, 2, teamL);
+        raw.I32(teamA + 0xC, 100); raw.I64(teamA + 0x30, clubA); Vec(teamA + 0x38, Heap + 0x6000, 4);
+        raw.I32(teamB + 0xC, 200); raw.I64(teamB + 0x30, clubB); Vec(teamB + 0x38, Heap + 0x6100, 4);
+        raw.I32(teamL + 0xC, 300); raw.I64(teamL + 0x30, clubL); Vec(teamL + 0x38, Heap + 0x6200, 4, p1);
+
+        // p1 starts owned by clubA and out on loan at clubL
+        raw.I32(p1 + 0xC, 701); raw.I64(p1 + 0xA8, cPlayer); raw.I64(p1 + 0xB0, secTable);
+        raw.I64(p1 - 0x158, teamL); raw.I64(p1 - 0x150, teamL);
+        raw.I64(cPlayer + 0x10, teamA); raw.I32(cPlayer + 0x20, 40_000);
+        raw.I16(cPlayer + 0x48, 181); raw.I16(cPlayer + 0x4A, 2028);
+        raw.I64(secTable + 0x0, loanContract); raw.I64(loanContract + 0x10, teamL);
+
+        // Two human managers: hProfile (clubless online copy) and hReal (manages clubA)
+        raw.I32(hProfile + 0xC, 901); raw.I64(hProfile + 0xA8, 0);
+        raw.I32(hReal + 0xC, 902); raw.I64(hReal + 0xA8, cHuman); raw.I64(cHuman + 0x10, teamA);
+
+        byte[]? capturedParams = null;
+        var loanWasClearedBeforeEngine = false;
+        uint nextStubResult = LiveDatabase.NativeTransferSuccessCode;
+        var remoteMem = new FakeRemoteMemory(raw, (pBlock, code) =>
+        {
+            capturedParams = pBlock;
+            loanWasClearedBeforeEngine = raw.ReadPointer(secTable + 0x0) == 0;
+            var outBlock = (byte[])pBlock.Clone();
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(outBlock.AsSpan(0x2C), (int)nextStubResult);
+            if (nextStubResult == LiveDatabase.NativeTransferSuccessCode)
+            {
+                // Simulate engine moving player's contract to buyingTeam (teamB).
+                raw.I64(cPlayer + 0x10, teamB);
+            }
+            return new RemoteCallResult(true, nextStubResult, outBlock);
+        });
+
+        var members = new MemberListDef { List = "0x38", SiblingsPath = ["0x30"], Siblings = "0x18", Donors = "Team" };
+        var def = new GameDefinition
+        {
+            DateDayBase = 1,
+            NativeTransfer = nt,
+            Roots =
+            {
+                ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] },
+                ["Staff"] = new RootDef { ModuleOffset = "0x880", Deref = ["0x0"] },
+                ["Clubs"] = new RootDef { ModuleOffset = "0x900", Deref = ["0x0"] },
+                ["Teams"] = new RootDef { ModuleOffset = "0xA00", Deref = ["0x0"] },
+            },
+            Collections =
+            {
+                ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerRange, BeginOffset = "0x0", EndOffset = "0x8" },
+                ["Staff"] = new CollectionDef { Root = "Staff", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+                ["Club"] = new CollectionDef { Root = "Clubs", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+                ["Team"] = new CollectionDef { Root = "Teams", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" },
+            },
+            Structs =
+            {
+                ["Club"] = new() { ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 } },
+                ["Team"] = new() { ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 } },
+                ["Staff"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["Contract.Club"] = new FieldDef { Offset = "0x30", Path = ["0xA8", "0x10"], Type = FieldType.EntityPtr, ReadOnly = true },
+                },
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["Contract.Club"] = new FieldDef { Offset = "0x30", Path = ["0xA8", "0x10"], Type = FieldType.EntityPtr, ReadOnly = true },
+                    ["Contract.Wage"] = new FieldDef { Offset = "0x20", Path = ["0xA8"], Type = FieldType.I32 },
+                    ["Contract.Expiry"] = new FieldDef { Offset = "0x48", Path = ["0xA8"], Type = FieldType.FmDate },
+                    ["Loan.Club"] = new FieldDef
+                    {
+                        Offset = "0x30",
+                        Path = ["0xB0", "0x0", "0x10"],
+                        Type = FieldType.EntityPtr,
+                        LoanTermination = new LoanTerminationDef(),
+                        Members = members,
+                        AlsoStoreAt = [new FieldLocation { Offset = "-0x158" }, new FieldLocation { Offset = "-0x150" }],
+                    },
+                },
+            },
+        };
+
+        using var db = new LiveDatabase(remoteMem, def, Module, 0x4000, "test");
+        var humanProfile = db.Find(EntityKind.Staff, 901)!;
+        var humanReal = db.Find(EntityKind.Staff, 902)!;
+        db.UseNativeTransferFunction(targetFn, [humanProfile, humanReal]);
+
+        using var session = new EditorSession(db);
+        var player = db.Find(EntityKind.Player, 701)!;
+        var buyer = db.Find(EntityKind.Club, 20)!;
+
+        Assert.True(session.Transfers.CanUseInGameEngine);
+        // Blocked while still out on loan.
+        Assert.Contains("loan", session.Transfers.Problem(new TransferRequest(player, buyer) { Fee = 58_000_000, UseInGameEngine = true }));
+
+        // Stage TerminateLoan (without saving yet), then run native engine transfer: loan must flush first!
+        session.Transfers.TerminateLoan(player);
+        var req = new TransferRequest(player, buyer)
+        {
+            Fee = 58_000_000,
+            Wage = 120_000,
+            ContractExpiry = new DateOnly(2030, 6, 30),
+            UseInGameEngine = true,
+        };
+        Assert.Null(session.Transfers.Problem(req));
+        var outcome = session.Transfers.Transfer(req);
+        Assert.Equal(TransferOutcome.ExecutedInGame, outcome);
+        Assert.True(loanWasClearedBeforeEngine);
+        Assert.NotNull(capturedParams);
+        Assert.Equal(teamB, (nint)System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(capturedParams!.AsSpan(0x00)));
+        Assert.Equal(p1, (nint)System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(capturedParams.AsSpan(0x08)));
+        Assert.Equal(hReal, (nint)System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(capturedParams.AsSpan(0x10)));
+        Assert.Equal(targetFn, (nint)System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(capturedParams.AsSpan(0x18)));
+        Assert.Equal(58_000_000, System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(capturedParams.AsSpan(0x20)));
+        Assert.Equal(0x678, System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(capturedParams.AsSpan(0x24)));
+        Assert.Equal(0x698, System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(capturedParams.AsSpan(0x28)));
+        // Post-transfer contract sync wrote Wage & Expiry directly and left 0 staged changes.
+        Assert.Equal(20, db.Read(player, "Contract.Club"));
+        Assert.Equal(120_000L, db.Read(player, "Contract.Wage"));
+        Assert.Equal(new DateOnly(2030, 6, 30), db.Read(player, "Contract.Expiry"));
+        Assert.Equal(0, session.Changes.Count);
+
+        // Error codes (e.g., player cast null = 1) surface as InvalidOperationException.
+        var clubAEnt = db.Find(EntityKind.Club, 10)!;
+        nextStubResult = 1;
+        Assert.Throws<InvalidOperationException>(() =>
+            session.Transfers.Transfer(new TransferRequest(player, clubAEnt) { Fee = 1_000_000, UseInGameEngine = true }));
+
+        // Disabling remote execution capability disables CanUseInGameEngine cleanly.
+        remoteMem.CanExecuteRemoteCode = false;
+        Assert.False(session.Transfers.CanUseInGameEngine);
+    }
 }

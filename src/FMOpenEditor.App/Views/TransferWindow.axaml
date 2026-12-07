@@ -171,7 +171,7 @@
             <!-- 2. The deal -->
             <StackPanel Spacing="10">
               <TextBlock Classes="h2" Text="The deal" />
-              <Grid ColumnDefinitions="150,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
+              <Grid ColumnDefinitions="150,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10">
                 <TextBlock Classes="field" Text="Transfer fee" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                   <NumericUpDown x:Name="FeeBox" Value="{Binding Fee}" Minimum="0" Increment="500000" FormatString="N0" Width="200" />
@@ -189,8 +189,16 @@
                   <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap" Text="{Binding FutureNote}" IsVisible="{Binding IsFuture}" />
                 </StackPanel>
 
-                <TextBlock Grid.Row="2" Classes="field" Text="Pay the fee" IsVisible="{Binding CanMoveMoney}" />
-                <CheckBox Grid.Row="2" Grid.Column="1" IsChecked="{Binding MoveMoney}" IsVisible="{Binding CanMoveMoney}"
+                <TextBlock Grid.Row="2" Classes="field" Text="Transfer news" VerticalAlignment="Top" Margin="0,6,12,0"
+                           IsVisible="{Binding ShowNativeEngineOption}" />
+                <StackPanel Grid.Row="2" Grid.Column="1" Spacing="4" IsVisible="{Binding ShowNativeEngineOption}">
+                  <CheckBox x:Name="UseInGameEngineBox" IsChecked="{Binding UseInGameEngine}"
+                            Content="Official in-game transfer (Done Deal news, social reactions &amp; career history)" />
+                  <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap" Text="{Binding TransferModeNote}" />
+                </StackPanel>
+
+                <TextBlock Grid.Row="3" Classes="field" Text="Pay the fee" IsVisible="{Binding ShowMoveMoneyOption}" />
+                <CheckBox Grid.Row="3" Grid.Column="1" IsChecked="{Binding MoveMoney}" IsVisible="{Binding ShowMoveMoneyOption}"
                           Content="Take it from the buying club's balance and transfer budget, and give it to the seller" />
               </Grid>
             </StackPanel>
@@ -213,8 +221,8 @@
 
             <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap" IsVisible="{Binding IsLive}"
                        Text="Moving players inside a running game is new. Keep a backup of the save until you have seen the move in the game." />
-            <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap" IsVisible="{Binding IsLive}"
-                       Text="The game's Career screen can't be updated by the editor: it will list this season's matches, and no fee, under the new club." />
+            <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap" IsVisible="{Binding ShowSilentCareerNote}"
+                       Text="The game's Career screen can't be updated in silent memory mode: it will list this season's matches, and no fee, under the new club." />
           </StackPanel>
         </ScrollViewer>
       </DockPanel>

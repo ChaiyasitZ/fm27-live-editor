@@ -7,6 +7,7 @@ using Avalonia.VisualTree;
 using FMOpenEditor.App.Services;
 using FMOpenEditor.App.ViewModels;
 using FMOpenEditor.App.Views;
+using FMOpenEditor.Core.Data;
 using FMOpenEditor.Core.Editing;
 using FMOpenEditor.Core.Model;
 
@@ -786,5 +787,93 @@ public class MainWindowTests
         Assert.NotNull(vm.Session.Database.Read(secondLoaned, "Loan.Club"));
 
         w.Close();
+    }
+
+    private sealed class NativeCapableDemoDb(DemoDatabase inner) : IGameDatabase
+    {
+        public int NativeTransferCalls { get; private set; }
+        public long LastFee { get; private set; }
+        public string DisplayName => inner.DisplayName;
+        public bool IsLive => true;
+        public DateOnly GameDate => inner.GameDate;
+        public IReadOnlyList<Entity> GetAll(EntityKind kind) => inner.GetAll(kind);
+        public Entity? Find(EntityKind kind, int id) => inner.Find(kind, id);
+        public bool Supports(EntityKind kind, string key) => inner.Supports(kind, key);
+        public object? Read(Entity entity, string key) => inner.Read(entity, key);
+        public void Write(Entity entity, string key, object? value) => inner.Write(entity, key, value);
+        public bool CanExecuteNativeTransfer => true;
+        public string? NativeTransferProblem(Entity player, Entity toClub, long fee) => fee < 0 ? "Negative fee" : null;
+        public void ExecuteNativeTransfer(Entity player, Entity toClub, long fee)
+        {
+            NativeTransferCalls++;
+            LastFee = fee;
+            inner.Write(player, "Contract.Club", toClub.Id);
+        }
+        public void Refresh() => inner.Refresh();
+        public void Dispose() => inner.Dispose();
+    }
+
+    [AvaloniaFact]
+    public void Native_engine_transfer_toggle_works_in_TransferWindow()
+    {
+        // 1. On DemoDatabase, native engine transfer option is hidden and disabled.
+        using (var demoSession = new FMOpenEditor.Core.Editing.EditorSession(new DemoDatabase()))
+        {
+            var p = demoSession.GetAll(EntityKind.Player)[0];
+            var demoVm = new TransferViewModel(demoSession, p, _ => { });
+            Assert.False(demoVm.CanUseInGameEngine);
+            Assert.False(demoVm.ShowNativeEngineOption);
+            Assert.False(demoVm.UseInGameEngine);
+            Assert.True(demoVm.ShowMoveMoneyOption);
+        }
+
+        // 2. On a live game with native transfer support, option defaults ON, toggles cleanly, and executes in-game.
+        using var nativeDb = new NativeCapableDemoDb(new DemoDatabase());
+        using var session = new EditorSession(nativeDb);
+        var player = session.GetAll(EntityKind.Player).First(p => session.TryRead(p, "Loan.Club") is null && session.TryRead(p, "Contract.Club") is int);
+        var fromId = (int)session.Read(player, "Contract.Club")!;
+        var dest = session.GetAll(EntityKind.Club).First(c => c.Id != fromId);
+
+        string? statusMsg = null;
+        var vm = new TransferViewModel(session, player, s => statusMsg = s);
+        var tw = new TransferWindow { DataContext = vm };
+        tw.Show();
+        Pump();
+
+        var nativeToggle = tw.FindControl<CheckBox>("UseInGameEngineBox");
+        Assert.NotNull(nativeToggle);
+        Assert.True(nativeToggle!.IsChecked);
+        Assert.True(vm.CanUseInGameEngine);
+        Assert.True(vm.ShowNativeEngineOption);
+        Assert.True(vm.UseInGameEngine);
+        Assert.False(vm.ShowMoveMoneyOption);
+        Assert.False(vm.ShowSilentCareerNote);
+
+        vm.ChooseCommand.Execute(new ClubOption(dest, session.NameOf(EntityKind.Club, dest.Id), "", false));
+        vm.Fee = (decimal)Money.ToDisplay(15_000_000);
+        Pump();
+        Assert.Contains("official in-game deal with news", vm.Summary);
+
+        // Switching to silent mode re-enables MoveMoney and shows the silent Career note.
+        vm.UseInGameEngine = false;
+        Pump();
+        Assert.False(nativeToggle.IsChecked);
+        Assert.True(vm.ShowMoveMoneyOption);
+        Assert.True(vm.ShowSilentCareerNote);
+        Assert.DoesNotContain("official in-game deal with news", vm.Summary);
+
+        // Switching back ON executes via the engine and reports Done Deal news creation.
+        vm.UseInGameEngine = true;
+        var newExpiry = session.GameDate.AddYears(4);
+        vm.ContractExpiry = newExpiry.ToDateTime(TimeOnly.MinValue);
+        vm.ConfirmCommand.Execute(null);
+        Pump();
+        tw.Close();
+
+        Assert.Equal(1, nativeDb.NativeTransferCalls);
+        Assert.Equal(dest.Id, nativeDb.Read(player, "Contract.Club"));
+        Assert.Equal(newExpiry, nativeDb.Read(player, "Contract.Expiry"));
+        Assert.NotNull(statusMsg);
+        Assert.Contains("Done Deal news", statusMsg);
     }
 }

@@ -345,6 +345,21 @@ public sealed class EditorSession : IDisposable
         foreach (var c in changes) InvalidateField(c.Entity, c.Key);
     }
 
+    /// <summary>
+    /// Clears cached sort values for entities modified directly inside the live game (e.g. by a native
+    /// engine transfer) and notifies open views to re-read their data.
+    /// </summary>
+    internal void InvalidateExternalEntities(params Entity?[] entities)
+    {
+        var set = entities.OfType<Entity>().ToHashSet();
+        if (set.Count > 0)
+        {
+            foreach (var key in _sortValues.Keys)
+                if (set.Contains(key.Item1)) _sortValues.TryRemove(key, out _);
+        }
+        RaiseValuesChanged();
+    }
+
     public IReadOnlyList<(PendingChange Change, Exception Error)> Save()
     {
         var pending = Changes.Pending.ToList();
