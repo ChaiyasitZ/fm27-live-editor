@@ -182,11 +182,35 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
     public bool IsReadOnly { get; private set; }
     public string? ReadOnlyReason { get; private set; }
 
+    /// <summary>True when <see cref="VerifySanity"/> sampled players and passed without exceeding the failure threshold.</summary>
+    public bool SanityCheckPassed { get; private set; }
+
+    /// <summary>True when <see cref="VerifySanity"/> detected implausible values and forced read-only mode.</summary>
+    public bool SanityCheckFailed { get; private set; }
+
+    /// <summary>
+    /// True only when the database is read-only because of an unverified build string, while <see cref="VerifySanity"/>
+    /// actually sampled players and passed. Never true if the sanity check failed or could not sample any players.
+    /// </summary>
+    public bool CanUnlockReadOnly => IsReadOnly && SanityCheckPassed && !SanityCheckFailed;
+
     public void SetReadOnly(string reason)
     {
         IsReadOnly = true;
         ReadOnlyReason = reason;
         if (!Warnings.Contains(reason)) Warnings.Add(reason);
+    }
+
+    /// <summary>
+    /// Lifts read-only protection for an unverified build whose sanity check passed. Refuses to unlock if
+    /// <see cref="VerifySanity"/> failed or never verified any players.
+    /// </summary>
+    public bool UnlockReadOnly()
+    {
+        if (!CanUnlockReadOnly) return false;
+        IsReadOnly = false;
+        ReadOnlyReason = null;
+        return true;
     }
 
     public string DisplayName { get; }
@@ -569,8 +593,15 @@ public sealed partial class LiveDatabase : IGameDatabase, IPatchJournal
 
         if (sampled > 0 && failed > sampled * maxFailureRate)
         {
+            SanityCheckFailed = true;
+            SanityCheckPassed = false;
             SetReadOnly($"Sanity check failed ({failed} of {sampled} sampled players had implausible values); opened in read-only mode to protect your save.");
             return false;
+        }
+        if (sampled > 0)
+        {
+            SanityCheckFailed = false;
+            SanityCheckPassed = true;
         }
         return true;
     }

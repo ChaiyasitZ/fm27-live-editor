@@ -165,6 +165,10 @@
           <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
             <c:Icon Kind="sparkle" Size="14" TextElement.Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
             <TextBlock x:Name="StatusText" Text="{Binding Status}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <Button x:Name="UnlockReadOnlyButton" Classes="accent" Command="{Binding UnlockReadOnlyCommand}"
+                    Content="Unlock editing" Padding="10,3" VerticalAlignment="Center"
+                    IsVisible="{Binding CanUnlockReadOnly}"
+                    ToolTip.Tip="Player sanity check passed on this minor FM build. Click to unlock editing (back up your save first)." />
             <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding HasRestorableState}" VerticalAlignment="Center">
               <TextBlock Text="{Binding RestorableStatePrompt}" FontWeight="Medium" VerticalAlignment="Center" />
               <Button Classes="accent" Command="{Binding RestoreSavedStateCommand}" Content="Restore" Padding="10,3" />

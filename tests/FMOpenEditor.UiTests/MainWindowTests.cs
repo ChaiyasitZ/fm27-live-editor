@@ -988,4 +988,51 @@ public class MainWindowTests
 
         w.Close();
     }
+
+    [AvaloniaFact]
+    public void CompareWindow_position_selector_highlights_key_attributes_and_filters()
+    {
+        using var demo = new DemoDatabase();
+        using var session = new EditorSession(demo);
+        var pA = session.GetAll(EntityKind.Player)[0];
+        var pB = session.GetAll(EntityKind.Player)[1];
+
+        var cmpVm = new CompareViewModel(session, pA, pB);
+        var cmpWin = new CompareWindow { DataContext = cmpVm };
+        cmpWin.Show();
+        Pump();
+
+        Assert.True(cmpVm.IsPlayerComparison);
+        Assert.Equal("All", cmpVm.SelectedPosition);
+        Assert.False(cmpVm.HasSelectedPosition);
+        Assert.All(cmpVm.Rows, r => Assert.False(r.IsKeyAttribute));
+        var totalRows = cmpVm.Rows.Count;
+
+        var posBox = cmpWin.FindControl<ComboBox>("ComparePositionBox");
+        var keyOnlyBox = cmpWin.FindControl<CheckBox>("KeyAttributesOnlyBox");
+        Assert.NotNull(posBox);
+        Assert.NotNull(keyOnlyBox);
+
+        cmpVm.SelectedPosition = "ST";
+        Pump();
+        Assert.True(cmpVm.HasSelectedPosition);
+        Assert.Contains("ST key", cmpVm.SummaryText);
+        var keyRows = cmpVm.Rows.Where(r => r.IsKeyAttribute).ToList();
+        Assert.NotEmpty(keyRows);
+        Assert.Contains(keyRows, r => r.Label == "Finishing");
+
+        cmpVm.KeyAttributesOnly = true;
+        Pump();
+        Assert.Equal(keyRows.Count, cmpVm.Rows.Count);
+        Assert.All(cmpVm.Rows, r => Assert.True(r.IsKeyAttribute));
+        Assert.Contains("key attributes for ST", cmpVm.SummaryText);
+
+        cmpVm.SelectedPosition = "All";
+        Pump();
+        Assert.False(cmpVm.HasSelectedPosition);
+        Assert.False(cmpVm.KeyAttributesOnly);
+        Assert.Equal(totalRows, cmpVm.Rows.Count);
+
+        cmpWin.Close();
+    }
 }

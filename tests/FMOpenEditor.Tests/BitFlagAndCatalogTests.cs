@@ -2178,4 +2178,118 @@ public class BitFlagAndCatalogTests
         Assert.NotNull(aligned);
         Assert.Equal(outRadar.Axes.Select(a => a.Label), aligned!.Axes.Select(a => a.Label));
     }
+
+    [Fact]
+    public void Fm27_27_2_0_build_is_verified_exact_match()
+    {
+        var library = DefinitionLibrary.LoadFolder(RepoFolder("definitions"));
+        var def = library.Match("27.2.0+2531741");
+        Assert.NotNull(def);
+        Assert.True(DefinitionLibrary.IsExactMatch(def!, "27.2.0+2531741"));
+        Assert.False(DefinitionLibrary.IsExactMatch(def!, "27.9.9+9999999"));
+    }
+
+    [Fact]
+    public void LiveDatabase_safe_unlock_allows_unverified_build_after_sanity_pass_and_blocks_failed_sanity()
+    {
+        // Case 1: Plausible player on an unverified minor patch -> VerifySanity passes -> CanUnlockReadOnly becomes true.
+        var goodMem = new FakeMemory().Map(Module, 0x1000, writable: false).Map(Heap, 0x2000);
+        nint pGood = Heap + 0x200;
+        goodMem.I64(Module + 0x800, Heap);
+        goodMem.I64(Heap, Heap + 0x80);
+        goodMem.I32(Heap + 8, 1);
+        goodMem.I64(Heap + 0x80, pGood);
+        goodMem.I32(pGood + 0xC, 42);
+        goodMem.I16(pGood + 0x10, 145); // CA
+        goodMem.I16(pGood + 0x12, 165); // PA
+        goodMem.Bytes(pGood + 0x14, 80); // Pace = 16 * 5
+
+        var def = new GameDefinition
+        {
+            Roots = { ["People"] = new RootDef { ModuleOffset = "0x800", Deref = ["0x0"] } },
+            Collections = { ["Player"] = new CollectionDef { Root = "People", Layout = CollectionLayout.PointerArray, CountOffset = "0x8" } },
+            Structs =
+            {
+                ["Player"] = new()
+                {
+                    ["Id"] = new FieldDef { Offset = "0xC", Type = FieldType.I32 },
+                    ["CurrentAbility"] = new FieldDef { Offset = "0x10", Type = FieldType.I16 },
+                    ["PotentialAbility"] = new FieldDef { Offset = "0x12", Type = FieldType.I16 },
+                    ["Attr.Pace"] = new FieldDef { Offset = "0x14", Type = FieldType.U8, Scale = 5 },
+                },
+            },
+        };
+
+        using (var db = new LiveDatabase(goodMem, def, Module, 0x1000, "unverified-good"))
+        {
+            db.SetReadOnly("Unverified minor build");
+            Assert.True(db.IsReadOnly);
+            Assert.False(db.CanUnlockReadOnly); // cannot unlock before VerifySanity runs
+
+            Assert.True(db.VerifySanity());
+            Assert.True(db.SanityCheckPassed);
+            Assert.False(db.SanityCheckFailed);
+            Assert.True(db.CanUnlockReadOnly);
+
+            var player = Assert.Single(db.GetAll(EntityKind.Player));
+            Assert.Throws<NotSupportedException>(() => db.Write(player, "CurrentAbility", 150));
+
+            Assert.True(db.UnlockReadOnly());
+            Assert.False(db.IsReadOnly);
+            Assert.Null(db.ReadOnlyReason);
+            Assert.False(db.CanUnlockReadOnly);
+            db.Write(player, "CurrentAbility", 150);
+            Assert.Equal(150, db.Read(player, "CurrentAbility"));
+        }
+
+        // Case 2: Implausible player (shifted offsets) -> VerifySanity fails -> UnlockReadOnly is permanently refused.
+        var badMem = new FakeMemory().Map(Module, 0x1000, writable: false).Map(Heap, 0x2000);
+        nint pBad = Heap + 0x200;
+        badMem.I64(Module + 0x800, Heap);
+        badMem.I64(Heap, Heap + 0x80);
+        badMem.I32(Heap + 8, 1);
+        badMem.I64(Heap + 0x80, pBad);
+        badMem.I32(pBad + 0xC, 99);
+        badMem.I16(pBad + 0x10, 999); // implausible CA
+        badMem.I16(pBad + 0x12, 999);
+        badMem.Bytes(pBad + 0x14, 250);
+
+        using (var db = new LiveDatabase(badMem, def, Module, 0x1000, "unverified-bad"))
+        {
+            db.SetReadOnly("Unverified minor build");
+            Assert.False(db.VerifySanity());
+            Assert.True(db.IsReadOnly);
+            Assert.True(db.SanityCheckFailed);
+            Assert.False(db.SanityCheckPassed);
+            Assert.False(db.CanUnlockReadOnly);
+            Assert.False(db.UnlockReadOnly());
+            Assert.True(db.IsReadOnly);
+            var player = Assert.Single(db.GetAll(EntityKind.Player));
+            Assert.Throws<NotSupportedException>(() => db.Write(player, "CurrentAbility", 150));
+        }
+    }
+
+    [Fact]
+    public void PlayerScouting_key_attributes_for_position_returns_expected_keys()
+    {
+        using var demo = new DemoDatabase();
+        using var session = new EditorSession(demo);
+
+        Assert.Empty(PlayerScouting.KeyAttributesForPosition(session, "All"));
+        Assert.Empty(PlayerScouting.KeyAttributesForPosition(session, null));
+
+        var st = PlayerScouting.KeyAttributesForPosition(session, "ST");
+        Assert.Equal(10, st.Count);
+        Assert.Contains("Attr.Finishing", st);
+        Assert.Contains("Attr.Acceleration", st);
+        Assert.DoesNotContain("Attr.Reflexes", st);
+
+        var dc = PlayerScouting.KeyAttributesForPosition(session, "Pos.DC");
+        Assert.Contains("Attr.Tackling", dc);
+        Assert.Contains("Attr.JumpingReach", dc);
+
+        var gk = PlayerScouting.KeyAttributesForPosition(session, "GK");
+        Assert.Contains("Attr.Reflexes", gk);
+        Assert.Contains("Attr.Handling", gk);
+    }
 }

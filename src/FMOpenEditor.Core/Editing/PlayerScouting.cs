@@ -14,9 +14,63 @@ public sealed record RadarAxis(string Label, double Value, double Max = 20.0);
 /// <summary>Complete 8-axis radar profile for an outfield player or goalkeeper.</summary>
 public sealed record PlayerRadarProfile(bool IsGoalkeeper, IReadOnlyList<RadarAxis> Axes);
 
-/// <summary>Scouting helpers: positional suitability ratings, radar profiles, and finding players with similar attribute profiles.</summary>
+/// <summary>Scouting helpers: positional suitability ratings, radar profiles, position key attributes, and finding players with similar attribute profiles.</summary>
 public static class PlayerScouting
 {
+    /// <summary>Position selector options shown in player comparison (All + all 14 FM outfield/GK positions).</summary>
+    public static readonly IReadOnlyList<string> ComparePositionOptions =
+        ["All", "GK", "DL", "DC", "DR", "WBL", "WBR", "DM", "ML", "MC", "MR", "AML", "AMC", "AMR", "ST"];
+
+    private static readonly IReadOnlySet<string> EmptyKeyAttributes = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Built-in top-10 FM27 CA-weighted key attributes per position, used when a database (such as the demo
+    /// dataset) does not provide <see cref="Data.IGameDatabase.AbilityWeights"/>.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, HashSet<string>> FallbackPositionKeyAttributes =
+        new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["GK"] = new(["Attr.Decisions", "Attr.Reflexes", "Attr.Agility", "Attr.Handling", "Attr.AerialReach", "Attr.Acceleration", "Attr.Bravery", "Attr.Concentration", "Attr.CommandOfArea", "Attr.Positioning"], StringComparer.Ordinal),
+            ["DL"] = new(["Attr.Acceleration", "Attr.Decisions", "Attr.Pace", "Attr.Agility", "Attr.Stamina", "Attr.Strength", "Attr.Positioning", "Attr.Tackling", "Attr.Anticipation", "Attr.FirstTouch"], StringComparer.Ordinal),
+            ["DR"] = new(["Attr.Acceleration", "Attr.Decisions", "Attr.Pace", "Attr.Agility", "Attr.Stamina", "Attr.Strength", "Attr.Positioning", "Attr.Tackling", "Attr.Anticipation", "Attr.FirstTouch"], StringComparer.Ordinal),
+            ["DC"] = new(["Attr.Decisions", "Attr.JumpingReach", "Attr.Strength", "Attr.Positioning", "Attr.Acceleration", "Attr.Pace", "Attr.Agility", "Attr.Tackling", "Attr.Heading", "Attr.Marking"], StringComparer.Ordinal),
+            ["WBL"] = new(["Attr.Acceleration", "Attr.Pace", "Attr.Stamina", "Attr.Agility", "Attr.Decisions", "Attr.Strength", "Attr.FirstTouch", "Attr.Tackling", "Attr.Positioning", "Attr.Finishing"], StringComparer.Ordinal),
+            ["WBR"] = new(["Attr.Acceleration", "Attr.Pace", "Attr.Stamina", "Attr.Agility", "Attr.Decisions", "Attr.Strength", "Attr.FirstTouch", "Attr.Tackling", "Attr.Positioning", "Attr.Finishing"], StringComparer.Ordinal),
+            ["DM"] = new(["Attr.Decisions", "Attr.Acceleration", "Attr.Stamina", "Attr.Agility", "Attr.Pace", "Attr.Strength", "Attr.Positioning", "Attr.FirstTouch", "Attr.Passing", "Attr.Tackling"], StringComparer.Ordinal),
+            ["ML"] = new(["Attr.Acceleration", "Attr.Pace", "Attr.Stamina", "Attr.Agility", "Attr.Crossing", "Attr.Decisions", "Attr.Anticipation", "Attr.FirstTouch", "Attr.Passing", "Attr.Dribbling"], StringComparer.Ordinal),
+            ["MR"] = new(["Attr.Acceleration", "Attr.Pace", "Attr.Stamina", "Attr.Agility", "Attr.Crossing", "Attr.Decisions", "Attr.Anticipation", "Attr.FirstTouch", "Attr.Passing", "Attr.Dribbling"], StringComparer.Ordinal),
+            ["MC"] = new(["Attr.Acceleration", "Attr.Decisions", "Attr.Agility", "Attr.Stamina", "Attr.Pace", "Attr.FirstTouch", "Attr.Vision", "Attr.Passing", "Attr.Strength", "Attr.Technique"], StringComparer.Ordinal),
+            ["AML"] = new(["Attr.Acceleration", "Attr.Pace", "Attr.Stamina", "Attr.Agility", "Attr.Decisions", "Attr.FirstTouch", "Attr.Dribbling", "Attr.Crossing", "Attr.Strength", "Attr.Composure"], StringComparer.Ordinal),
+            ["AMR"] = new(["Attr.Acceleration", "Attr.Pace", "Attr.Stamina", "Attr.Agility", "Attr.Decisions", "Attr.FirstTouch", "Attr.Dribbling", "Attr.Crossing", "Attr.Strength", "Attr.Composure"], StringComparer.Ordinal),
+            ["AMC"] = new(["Attr.Acceleration", "Attr.Pace", "Attr.Stamina", "Attr.Agility", "Attr.Decisions", "Attr.FirstTouch", "Attr.Vision", "Attr.Technique", "Attr.Dribbling", "Attr.Finishing"], StringComparer.Ordinal),
+            ["ST"] = new(["Attr.Acceleration", "Attr.Pace", "Attr.Finishing", "Attr.Stamina", "Attr.FirstTouch", "Attr.Strength", "Attr.Agility", "Attr.Composure", "Attr.OffTheBall", "Attr.Dribbling"], StringComparer.Ordinal),
+        };
+
+    /// <summary>
+    /// Returns the top key attribute keys (<c>Attr.*</c>) for <paramref name="position"/> (e.g. <c>"ST"</c> or
+    /// <c>"Pos.ST"</c>), sourced from the active game definition's calibrated CA <c>abilityWeights</c> when
+    /// available and falling back to FM27 defaults otherwise. Returns an empty set for <c>"All"</c>.
+    /// </summary>
+    public static IReadOnlySet<string> KeyAttributesForPosition(EditorSession session, string? position, int topCount = 10)
+    {
+        if (string.IsNullOrWhiteSpace(position) || string.Equals(position, "All", StringComparison.OrdinalIgnoreCase) || topCount <= 0)
+            return EmptyKeyAttributes;
+
+        var pos = position.StartsWith("Pos.", StringComparison.OrdinalIgnoreCase) ? position[4..] : position;
+        if (session.Database.AbilityWeights is { } map && map.TryGetValue("Pos." + pos, out var def) && def.Weights.Count > 0)
+        {
+            var top = def.Weights
+                .Where(kv => kv.Key.StartsWith("Attr.", StringComparison.Ordinal) && kv.Value >= 0.35)
+                .OrderByDescending(kv => kv.Value)
+                .Take(topCount)
+                .Select(kv => kv.Key)
+                .ToHashSet(StringComparer.Ordinal);
+            if (top.Count > 0) return top;
+        }
+
+        return FallbackPositionKeyAttributes.TryGetValue(pos, out var fallback) ? fallback : EmptyKeyAttributes;
+    }
+
     private static readonly (string Label, string[] Keys)[] OutfieldRadarAxes =
     [
         ("Attacking", ["Attr.Finishing", "Attr.OffTheBall", "Attr.Composure"]),

@@ -20,6 +20,9 @@
         <Transitions><BrushTransition Property="Background" Duration="0:0:0.12" /></Transitions>
       </Setter>
     </Style>
+    <Style Selector="Border.rowbg.keyattr">
+      <Setter Property="Background" Value="#1A3DEBB8" />
+    </Style>
     <Style Selector="Border.rowbg:pointerover">
       <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
     </Style>
@@ -53,8 +56,18 @@
         </Grid>
 
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
-          <TextBlock Classes="muted" FontSize="12" Text="{Binding SummaryText}" VerticalAlignment="Center" />
-          <CheckBox Grid.Column="1" Content="Show differences only" IsChecked="{Binding DifferencesOnly}" />
+          <TextBlock Classes="muted" FontSize="12" Text="{Binding SummaryText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" IsVisible="{Binding IsPlayerComparison}">
+              <TextBlock Classes="muted" FontSize="12" Text="Position:" VerticalAlignment="Center" />
+              <ComboBox x:Name="ComparePositionBox" Width="82" Padding="8,4"
+                        ItemsSource="{Binding PositionOptions}" SelectedItem="{Binding SelectedPosition}"
+                        ToolTip.Tip="Highlight FM27 key attributes for a specific position" />
+            </StackPanel>
+            <CheckBox x:Name="KeyAttributesOnlyBox" Content="Key attributes only"
+                      IsChecked="{Binding KeyAttributesOnly}" IsVisible="{Binding HasSelectedPosition}" />
+            <CheckBox Content="Show differences only" IsChecked="{Binding DifferencesOnly}" />
+          </StackPanel>
         </Grid>
 
         <!-- Dual-player attribute radar polygon overlay -->
@@ -83,12 +96,17 @@
               <DataTemplate x:DataType="vm:CompareRow">
                 <StackPanel>
                   <TextBlock Classes="eyebrow" Text="{Binding Category}" Margin="8,10,0,4" IsVisible="{Binding IsFirstInCategory}" />
-                  <Border Classes="rowbg" Padding="8,5">
+                  <Border Classes="rowbg" Classes.keyattr="{Binding IsKeyAttribute}" Padding="8,5">
                     <Grid ColumnDefinitions="2*,*,*,84">
-                      <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
-                      <TextBlock Grid.Column="1" Classes="num" Text="{Binding A}" Classes.better="{Binding ABetter}" />
-                      <TextBlock Grid.Column="2" Classes="num" Text="{Binding B}" Classes.better="{Binding BBetter}" />
-                      <TextBlock Grid.Column="3" Classes="num muted" Text="{Binding Delta}" HorizontalAlignment="Right" />
+                      <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <Border Classes="pill" Padding="5,1" VerticalAlignment="Center" IsVisible="{Binding IsKeyAttribute}">
+                          <TextBlock Text="KEY" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" />
+                        </Border>
+                      </StackPanel>
+                      <TextBlock Grid.Column="1" Classes="num" Text="{Binding A}" Classes.better="{Binding ABetter}" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="2" Classes="num" Text="{Binding B}" Classes.better="{Binding BBetter}" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="3" Classes="num muted" Text="{Binding Delta}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                     </Grid>
                   </Border>
                 </StackPanel>

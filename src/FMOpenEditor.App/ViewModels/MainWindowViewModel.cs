@@ -82,6 +82,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string? _graphicsStatus;
     [ObservableProperty] private bool _hasRestorableState;
     [ObservableProperty] private string? _restorableStatePrompt;
+    [ObservableProperty] private bool _canUnlockReadOnly;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasAvailableUpdate))] private string? _availableUpdateText;
     private string? _availableUpdateUrl;
 
@@ -357,6 +358,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _liveModuleInfo = moduleInfo;
         _liveModuleBase = moduleBase;
         _liveModuleSize = moduleSize;
+        CanUnlockReadOnly = db is LiveDatabase { CanUnlockReadOnly: true };
         var session = new EditorSession(db) { AutoSave = AutoSave, AutoAbility = AppServices.Settings.AutoAbility };
         session.Changes.Changed += UpdatePending;
         if (db.IsLive)
@@ -888,6 +890,32 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    private void UnlockReadOnly()
+    {
+        if (Session?.Database is not LiveDatabase live || !live.UnlockReadOnly()) return;
+        CanUnlockReadOnly = false;
+        ConnectMessage = null;
+        var currentNav = SelectedNav;
+        var currentEntity = (CurrentPage as BrowserViewModel)?.Editor?.Entity;
+        foreach (var p in _pages.Values)
+        {
+            if (p is BrowserViewModel b) b.Detach();
+            if (p is WatchListViewModel w) w.Detach();
+            if (p is ShortlistViewModel sl) sl.Detach();
+        }
+        _pages.Clear();
+        if (currentNav is not null)
+        {
+            var page = currentNav.CreatePage();
+            _pages[currentNav] = page;
+            CurrentPage = page;
+            if (currentEntity is not null && page is BrowserViewModel browser)
+                browser.Open(currentEntity);
+        }
+        Status = "Unlocked editing for this unverified build (sanity check passed). Back up your save before saving changes.";
+    }
+
+    [RelayCommand]
     private void Disconnect()
     {
         foreach (var p in _pages.Values)
@@ -913,6 +941,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ClearHistory();
         ImageService.Instance.Disable();
         _liveMemory = null;
+        CanUnlockReadOnly = false;
         SelectedNav = null;
         UpdatePending();
         ShowHome();

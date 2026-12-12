@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify FM27 native transfer & loan mappings against game_plugin.dll.
+"""Verify FM27 binary invariants against game_plugin.dll after a game patch.
 
 Zero third-party dependencies (Python 3.10+ stdlib only). Reads
 `definitions/fm27-27.0.1.json` and inspects `game_plugin.dll` on disk via
@@ -7,10 +7,20 @@ PE + MSVC x64 RTTI to confirm that after a game patch:
 
 1. `nativeTransfer.handlerClass` vtable[handlerSlot] still matches `callPattern`
    and resolves a valid `ImmediateTransfer(buyingTeam, playerObj, humanObj, fee)` RVA.
-2. `db::ACTUAL_PLAYER` (+0x288) `playerCastSlot` adjusts `rcx` by -0x288 and
+2. `nativeActions` (`RemoveInjuries`, `RemoveUnhappiness`, `RemoveBans`) 2-hop
+   RTTI handlers still resolve valid executable targets.
+3. `db::ACTUAL_PLAYER` (+0x288) `playerCastSlot` adjusts `rcx` by -0x288 and
    `actorCastSlot` returns null, while `db::HUMAN_NON_PLAYER` (+0x440)
    `actorCastSlot` adjusts `rcx` by -0x440 and `playerCastSlot` returns null.
-3. `db::LOAN_CONTRACT` date getters (`Loan.Start` / `Loan.Expiry`) are present.
+4. `PreferredMoves` (Player Traits, `person + 0xC0`) getter at `db::ACTUAL_PLAYER`
+   vtable slot `0x4C0` matches the expected vbtable lookup.
+5. `db::LOAN_CONTRACT` date getters (`Loan.Start` / `Loan.Expiry`) are present.
+6. All RTTI collection classes (`collections`, `selections`, `contractPool`) exist
+   at their expected subobject `vtableOffset` values.
+7. Core `db::ACTUAL_PLAYER` (`CurrentAbility`, `PotentialAbility`) and
+   `db::HUMAN_NON_PLAYER` rule-flag (`Manager.Unsackable`) offsets match the binary.
+8. `db::CLUB` (`Nation`) and `db::CLUB_FINANCE` (`TransferBudget`, `WageBudget`)
+   offsets match the binary.
 
 Usage:
     python tools/research/verify_native_transfer.py
@@ -233,7 +243,7 @@ def main() -> int:
     failures = 0
 
     # --- 1. Native Transfer Handler & ImmediateTransfer RVA ---
-    print("\n[1/5] Native Transfer handler resolution")
+    print("\n[1/8] Native Transfer handler resolution")
     handler_class = nt["handlerClass"]
     handler_slot = int(nt["handlerSlot"])
     call_pat = parse_pattern(nt["callPattern"])
@@ -269,7 +279,7 @@ def main() -> int:
                 print(f"      ImmediateTransfer RVA = 0x{target_rva:X}  (prologue: {prologue})")
 
     # --- 2. Native Player Actions (2-hop RTTI resolution) ---
-    print("\n[2/5] Native Player Actions (RemoveInjuries / RemoveUnhappiness / RemoveBans)")
+    print("\n[2/8] Native Player Actions (RemoveInjuries / RemoveUnhappiness / RemoveBans)")
     native_actions = defn.get("nativeActions") or {}
     if not native_actions:
         print("  FAIL: definition JSON is missing 'nativeActions' section")
@@ -309,7 +319,7 @@ def main() -> int:
             print(f"  OK: {action_name:18s} s7=0x{sfn_rva:X} -> helper=0x{helper_rva:X} -> target=0x{tgt_rva:X}")
 
     # --- 3. db::PERSON downcast vtable slots (as_player / as_human) ---
-    print("\n[3/5] db::PERSON downcast vtable slots (playerCastSlot / actorCastSlot)")
+    print("\n[3/8] db::PERSON downcast vtable slots (playerCastSlot / actorCastSlot)")
     player_slot_off = parse_hex_int(nt["playerCastSlot"])
     actor_slot_off = parse_hex_int(nt["actorCastSlot"])
 
@@ -358,7 +368,7 @@ def main() -> int:
             failures += 1
 
     # --- 4. PreferredMoves (Player Traits) 64-bit bitmask getter check ---
-    print("\n[4/5] PreferredMoves (person + 0xC0) 64-bit bitmask getter check")
+    print("\n[4/8] PreferredMoves (person + 0xC0) 64-bit bitmask getter check")
     if 0 not in p_vts:
         print(f"  FAIL: {player_class} vtable at voff=0 not found")
         failures += 1
@@ -376,7 +386,7 @@ def main() -> int:
             failures += 1
 
     # --- 5. db::LOAN_CONTRACT vtable check ---
-    print("\n[5/5] db::LOAN_CONTRACT RTTI & date getter sanity check")
+    print("\n[5/8] db::LOAN_CONTRACT RTTI & date getter sanity check")
     loan_vts = pe.find_vtables("db::LOAN_CONTRACT")
     if 0 not in loan_vts:
         print("  FAIL: db::LOAN_CONTRACT vtable (voff=0) not found")
@@ -398,9 +408,134 @@ def main() -> int:
             print(f"  FAIL: db::LOAN_CONTRACT date getter slots mismatch (start={start_code[:8].hex(' ')}, expiry={expiry_code[:8].hex(' ')})")
             failures += 1
 
+    # --- 6. All RTTI Collections + Selections + ContractPool ---
+    print("\n[6/8] All RTTI collections, selections, and contractPool vtableOffsets")
+    checked_classes = 0
+    col_failures = 0
+    for kind, col in (defn.get("collections") or {}).items():
+        if col.get("layout") != "rttiInstances":
+            continue
+        for cls_def in col.get("classes") or []:
+            checked_classes += 1
+            cname = cls_def["class"]
+            voff = parse_hex_int(cls_def["vtableOffset"])
+            cvts = pe.find_vtables(cname)
+            if voff not in cvts or not cvts[voff]:
+                print(f"  FAIL: {kind}: {cname} missing vtable at voff=0x{voff:X}")
+                col_failures += 1
+    for extra_name, extra_key in (("Selections", "selections"), ("ContractPool", "contractPool")):
+        extra_cls = (defn.get(extra_key) or {}).get("class")
+        if not extra_cls:
+            continue
+        checked_classes += 1
+        evts = pe.find_vtables(extra_cls)
+        if 0 not in evts or not evts[0]:
+            print(f"  FAIL: {extra_name}: {extra_cls} missing vtable at voff=0x0")
+            col_failures += 1
+    if col_failures == 0:
+        print(f"  OK: All {checked_classes} RTTI collection / pool classes verified at exact vtableOffsets")
+    else:
+        failures += col_failures
+
+    # --- 7. Core Player CA/PA & HumanManager rule-flag offsets ---
+    print("\n[7/8] Core Player CA/PA & HumanManager rule-flag offsets")
+    player_fields = (defn.get("structs") or {}).get("Player") or {}
+    ca_off = parse_hex_int(player_fields["CurrentAbility"]["offset"])
+    pa_off = parse_hex_int(player_fields["PotentialAbility"]["offset"])
+    expected_ca_obj_off = player_voff + ca_off
+    expected_pa_obj_off = player_voff + pa_off
+    if 0 not in p_vts:
+        print(f"  FAIL: {player_class} vtable at voff=0 not found for CA/PA check")
+        failures += 1
+    else:
+        p_vt0 = p_vts[0][0]
+        ca_fn = pe.read_u64(p_vt0 + 8) - pe.image_base
+        pa_fn = pe.read_u64(p_vt0 + 16) - pe.image_base
+        ca_code = pe.read_bytes(ca_fn, 12)
+        pa_code = pe.read_bytes(pa_fn, 12)
+        want_ca = b"\x0F\xB7\x81" + struct.pack("<I", expected_ca_obj_off) + b"\xC3"
+        want_pa = b"\x0F\xB7\x81" + struct.pack("<I", expected_pa_obj_off) + b"\xC3"
+        if ca_code.startswith(want_ca) and pa_code.startswith(want_pa):
+            print(f"  OK: {player_class} CA (slot[1]=0x{ca_fn:X} -> +0x{expected_ca_obj_off:X} == {ca_off:+#x}), PA (slot[2]=0x{pa_fn:X} -> +0x{expected_pa_obj_off:X} == {pa_off:+#x})")
+        else:
+            print(f"  FAIL: CA/PA getters mismatch (CA={ca_code[:8].hex(' ')}, PA={pa_code[:8].hex(' ')})")
+            failures += 1
+
+    club_fields = (defn.get("structs") or {}).get("Club") or {}
+    unsack_off = parse_hex_int(club_fields["Manager.Unsackable"]["offset"])
+    expected_flag_obj_off = human_voff + unsack_off
+    unsack_vts = pe.find_vtables("game_plugin::action_ui_handler_helper::BECOME_UNSACKABLE_ACTION_UI_HANDLER_SERVER")
+    if 0 not in unsack_vts or not unsack_vts[0]:
+        print("  FAIL: BECOME_UNSACKABLE_ACTION_UI_HANDLER_SERVER vtable not found")
+        failures += 1
+    else:
+        us7 = pe.read_u64(unsack_vts[0][0] + 7 * 8) - pe.image_base
+        ub1 = pe.read_bytes(us7, 64)
+        uh1 = match_pattern(ub1, parse_pattern("4C 89 C1 E8 ?? ?? ?? ??"))
+        if uh1 < 0:
+            print(f"  FAIL: BECOME_UNSACKABLE slot[7] helper call not found (0x{us7:X})")
+            failures += 1
+        else:
+            uc1 = us7 + uh1 + 8 + struct.unpack_from("<i", ub1, uh1 + 4)[0]
+            ub2 = pe.read_bytes(uc1, 0x80)
+            uh2 = match_pattern(ub2, parse_pattern("BA 02 00 00 00 E8 ?? ?? ?? ??"))
+            if uh2 < 0:
+                print(f"  FAIL: BECOME_UNSACKABLE shared setter call not found in 0x{uc1:X}")
+                failures += 1
+            else:
+                uc2 = uc1 + uh2 + 10 + struct.unpack_from("<i", ub2, uh2 + 6)[0]
+                ub3 = pe.read_bytes(uc2, 0x100)
+                want_disp = struct.pack("<I", expected_flag_obj_off)
+                if want_disp in ub3:
+                    print(f"  OK: HumanManager rule flags (setter=0x{uc2:X} references +0x{expected_flag_obj_off:X} == {unsack_off:+#x})")
+                else:
+                    print(f"  FAIL: HumanManager rule-flag setter 0x{uc2:X} does not reference +0x{expected_flag_obj_off:X}")
+                    failures += 1
+
+    # --- 8. db::CLUB (Nation) & db::CLUB_FINANCE (TransferBudget / WageBudget) ---
+    print("\n[8/8] db::CLUB (Nation) & db::CLUB_FINANCE (TransferBudget / WageBudget) offsets")
+    expected_nation_off = parse_hex_int(club_fields["Nation"]["offset"])
+    expected_tb_off = parse_hex_int(club_fields["Finance.TransferBudget"]["offset"])
+    expected_wb_off = parse_hex_int(club_fields["Finance.WageBudget"]["offset"])
+
+    club_vts = pe.find_vtables("db::CLUB")
+    if 0 not in club_vts or not club_vts[0]:
+        print("  FAIL: db::CLUB vtable (voff=0) not found")
+        failures += 1
+    else:
+        c_vt = club_vts[0][0]
+        want_nation_getter = b"\x48\x8B\x81" + struct.pack("<I", expected_nation_off) + b"\xC3"
+        found_nation_slot = None
+        for slot_off in range(0, 0x300, 8):
+            fn_rva = pe.read_u64(c_vt + slot_off) - pe.image_base
+            if pe.is_executable_rva(fn_rva) and pe.read_bytes(fn_rva, 8) == want_nation_getter:
+                found_nation_slot = (slot_off, fn_rva)
+                break
+        if found_nation_slot is not None:
+            print(f"  OK: db::CLUB Nation (+0x{expected_nation_off:X}) confirmed at vtable slot[0x{found_nation_slot[0]:X}] -> 0x{found_nation_slot[1]:X}")
+        else:
+            print(f"  FAIL: db::CLUB Nation getter for +0x{expected_nation_off:X} not found in vtable")
+            failures += 1
+
+    cf_vts = pe.find_vtables("db::CLUB_FINANCE")
+    if 0 not in cf_vts or not cf_vts[0]:
+        print("  FAIL: db::CLUB_FINANCE vtable (voff=0) not found")
+        failures += 1
+    else:
+        cf_vt = cf_vts[0][0]
+        cf_set_rva = pe.read_u64(cf_vt + 16) - pe.image_base
+        cf_code = pe.read_bytes(cf_set_rva, 0x800)
+        has_tb = struct.pack("<I", expected_tb_off) in cf_code
+        has_wb = struct.pack("<I", expected_wb_off) in cf_code
+        if has_tb and has_wb:
+            print(f"  OK: db::CLUB_FINANCE set_field (0x{cf_set_rva:X}) references TransferBudget (+0x{expected_tb_off:X}) & WageBudget (+0x{expected_wb_off:X})")
+        else:
+            print(f"  FAIL: db::CLUB_FINANCE set_field (0x{cf_set_rva:X}) missing budget offsets (tb={has_tb}, wb={has_wb})")
+            failures += 1
+
     print()
     if failures == 0:
-        print("ALL CHECKS PASSED.")
+        print("ALL 8 CHECKS PASSED.")
         return 0
     print(f"FAILED: {failures} check(s) did not pass.", file=sys.stderr)
     return 1
